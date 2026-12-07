@@ -1,0 +1,7 @@
+{
+  "defaults": { "service": "KafkaMessageReceiver", "operation": "receive", "deadLetterTopic": "dead-letters" },
+  "consumers": [
+    { "topic": "customers", "endpoint": "kafka-receiver-endpoint", "group": "kafka-demo-customers" },
+    { "topic": "orders", "endpoint": "kafka-orders-receiver-endpoint", "group": "kafka-demo-orders" }
+  ]
+}

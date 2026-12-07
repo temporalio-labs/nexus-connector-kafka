@@ -1,0 +1,80 @@
+nexusrpc: "1.0.0"
+$schema: https://json-schema.org/draft/2020-12/schema
+
+services:
+  KafkaService:
+    fqn: KafkaService
+    x-go-name: KafkaService
+    description: "Writes to the Kafka topics its Outbound Connector allows."
+    operations:
+      write:
+        fqn: write
+        description: "Write one message to a topic the Outbound Connector allows."
+        input:
+          $ref: "#/$defs/WriteInput"
+        output:
+          $ref: "#/$defs/WriteOutput"
+
+  KafkaMessageReceiver:
+    fqn: KafkaMessageReceiver
+    x-go-name: KafkaMessageReceiver
+    description: "The service the Inbound Connector delivers messages to. Implement it to receive the topic's messages."
+    operations:
+      receive:
+        fqn: receive
+        description: "Receive one message from the topic."
+        input:
+          $ref: "#/$defs/ReceiveInput"
+        output:
+          $ref: "#/$defs/ReceiveOutput"
+
+$defs:
+  WriteInput:
+    type: object
+    description: "One message to write."
+    properties:
+      topic:
+        type: string
+        minLength: 1
+        description: "The topic to write to. It must be one the Outbound Connector allows (KAFKA_TOPICS)"
+      value:
+        type: string
+        contentEncoding: base64
+        description: "The message to write"
+    required: [topic, value]
+    additionalProperties: false
+
+  WriteOutput:
+    type: object
+    description: "Empty: the message was written."
+    properties: {}
+    additionalProperties: false
+
+  WriteError:
+    type: object
+    description: "The details of every error write returns, on the ApplicationError that is the handler error's cause: which topic the write named, and Kafka's error code if Kafka refused it. Nothing was written."
+    properties:
+      topic:
+        type: string
+        description: "The topic the write named"
+      kafkaError:
+        type: string
+        description: "Kafka's error code, such as MESSAGE_TOO_LARGE or TOPIC_AUTHORIZATION_FAILED; empty when the failure didn't come from Kafka, such as a topic the Outbound Connector doesn't write to, or Kafka not answering in time"
+    required: [topic, kafkaError]
+    additionalProperties: false
+
+  ReceiveInput:
+    type: object
+    description: "One message read from Kafka: only its value. Messages whose value is not valid UTF-8 are not delivered; they go to the dead-letter topic."
+    properties:
+      value:
+        type: string
+        description: "The message's value as text; empty for a null (tombstone) or empty value"
+    required: [value]
+    additionalProperties: false
+
+  ReceiveOutput:
+    type: object
+    description: "Empty: the Inbound Connector does not wait for a result."
+    properties: {}
+    additionalProperties: false

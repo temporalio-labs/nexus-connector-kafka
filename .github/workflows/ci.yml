@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # "Publish release" runs these checks on the exact commit it is about to tag.
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check out instead of the triggering one
+        type: string
+        default: ""
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Check version
+        run: .github/scripts/version.sh
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.9.0
+
+      - name: Install workflowcheck
+        run: go install go.temporal.io/sdk/contrib/tools/workflowcheck@latest
+
+      - name: Run workflowcheck
+        run: go vet -vettool=$(go env GOPATH)/bin/workflowcheck ./...
+
+      # The end-to-end tests in inbound/ and outbound/ run a dev server with the temporal CLI.
+      - name: Install the Temporal CLI
+        run: |
+          curl --silent --show-error --fail https://temporal.download/cli.sh | sh
+          echo "$HOME/.temporalio/bin" >> "$GITHUB_PATH"
+
+      - name: Run tests
+        run: go test -race -count=1 ./...
+
+      - name: Check generated code is up to date
+        run: |
+          make generate
+          if ! git diff --quiet generated/; then
+            echo "Generated code is out of date. Run 'make generate' and commit."
+            git diff generated/
+            exit 1
+          fi
