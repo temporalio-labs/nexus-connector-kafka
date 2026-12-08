@@ -13,7 +13,7 @@ on:
         default: main
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
@@ -22,6 +22,8 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the draft release
     steps:
       - uses: actions/checkout@v4
         with:
