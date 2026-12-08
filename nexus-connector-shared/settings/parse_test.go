@@ -49,6 +49,16 @@ func TestParse_Errors(t *testing.T) {
 		_, err = Minutes("M", time.Minute)(bad)
 		require.EqualError(t, err, `M must be a whole number of minutes, at least 1, not "`+bad+`"`)
 	}
+	// Too many minutes for a time.Duration: they would overflow, even to a negative duration.
+	for _, bad := range []string{"153722867280", "153722868"} {
+		_, err = Minutes("M", time.Minute)(bad)
+		require.EqualError(t, err, `M must be a whole number of minutes, at least 1, not "`+bad+`"`)
+	}
+	// A required value of only whitespace names nothing.
+	_, err = RequiredText("Q", "the task queue")(" \t ")
+	require.EqualError(t, err, `Q is only whitespace, " \t ": set it to the task queue`)
+	_, err = RequiredText("Q", "the task queue")("")
+	require.EqualError(t, err, `set Q: the task queue`)
 	_, err = Bool("B")("maybe")
 	require.EqualError(t, err, `B must be true or false, not "maybe"`)
 	_, err = Duration("D", 0)("-1s")

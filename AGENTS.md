@@ -105,7 +105,8 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    Fields (built-in default): `topic`, `endpoint`, `group` (required, consumers only: the consumer
    group, used as is), `service` and `operation` (required, on the consumer or in `defaults`; the
    names the docs use are `KafkaMessageReceiver` and `receive`), `startFrom` (`oldest` or `newest`), `deadLetterTopic`, `deleteDeadLetters`
-   (`false`), `operationTimeout` (`"24h"`). Strict: unknown keys are errors. `""` or `null` is the same as
+   (`false`), `operationTimeout` (`"24h"`, at least `"1s"`). Strict: unknown keys, and a key set twice
+   in one object, are errors. `""` or `null` is the same as
    leaving a field out. On a consumer, `deadLetterTopic` or `deleteDeadLetters` replaces the other
    from `defaults`. No two consumers may share a topic or a consumer group. `docs/setup.md#inbound-consumers`
    has the full table and example; `make configui`'s **Insert example** fills one in.
@@ -164,7 +165,8 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    the Outbound Connector. `write`
    writes one message: it takes `{topic, value}` (both required; `topic` one in `KAFKA_TOPICS`;
    `value` base64 in JSON) and returns an empty `WriteOutput`. The message has no key and gets one
-   header, `dedupe-id`, that stays the same when the write is retried. **Give the call a timeout** (`ScheduleToCloseTimeout`): the caller's Temporal server
+   header, `dedupe-id`, that stays the same when the write is retried. Writes go to the topic's
+   partitions in turn (round-robin), so they have no order. **Give the call a timeout** (`ScheduleToCloseTimeout`): the caller's Temporal server
    retries a failed write until it, and nothing else stops the retries.
 
    The contract once took several messages per operation (`write`'s `messages`, `receive`'s
@@ -193,7 +195,8 @@ encrypted, and the demo (`DEMO_ENCRYPTION_KEY`, `go run ./nexus-connector-shared
   Connector sends as fast as it reads.
 - **The Inbound Connector won't dead-letter on outages.** Only messages whose value isn't valid
   UTF-8, or that are too large for an operation's input, go to the dead-letter topic. Every other error, such as Temporal unreachable or
-  an endpoint that doesn't exist, is retried forever, and the stream waits. Read the Inbound
+  an endpoint that doesn't exist, is retried forever, and the stream waits: one message at a time,
+  so that message holds up every partition its consumer has in that process. Read the Inbound
   Connector's log, not the dead-letter topic, to diagnose a stalled stream.
 - **Messages can be processed out of order.** The Inbound Connector never waits for an operation
   to complete, so two messages from one partition can run at once and finish in either order. The
@@ -215,8 +218,10 @@ encrypted, and the demo (`DEMO_ENCRYPTION_KEY`, `go run ./nexus-connector-shared
 
 ## Check it is working
 
-Both programs check their configuration and connect to Temporal at startup, before waiting for
-Kafka. If anything fails, the program reports every problem in one message and exits:
+Both programs check their configuration (including each `KAFKA_BROKERS` entry as `host:port`, and
+a username and password set together), connect to Temporal and check the namespace exists at
+startup, before waiting for Kafka. If anything fails, the program reports every problem in one
+message and exits. `KAFKA_SASL_MECHANISM=PLAIN` without TLS only logs a WARN (cleartext password):
 
 ```
 The Outbound Connector can't start:
@@ -248,12 +253,17 @@ If configuration and Temporal are OK, both programs log:
    After startup, `Kafka client:` lines (`KAFKA_CLIENT_LOG_LEVEL`, warn by default), the consumer
    group's partition lines, and each consumer's `Waiting for messages` status line (every consumer's lines
    carry `topic=`) show why a stream stopped moving. One consumer stalled (endpoint missing, Temporal
-   unreachable) doesn't hold up the others; a consumer that fails for good stops them all, and the
-   process exits non-zero. `docs/troubleshooting.md` explains each.
+   unreachable) doesn't hold up the others. A consumer whose reading fails for good (deleted topic,
+   failed authorization) logs `Reading the topic failed` (ERROR), leaves its group and joins again
+   after a backoff (5s to 5m); the others keep running, and the process doesn't exit.
+   `docs/troubleshooting.md` explains each. A SIGTERM during a rebalance can wait out a dead
+   member's session timeout (about 45s): give the process a longer grace period (Kubernetes
+   `terminationGracePeriodSeconds`).
 
 Then:
 - **Inbound Connector:** `temporal nexus operation list --namespace <Inbound Connector's namespace>`
-  shows one operation per message, with IDs `kafka-<source>-<partition>-<offset>` and summaries
+  shows one operation per message, with IDs `kafka-<source>-<partition>-<offset>-<timestamp>` (the
+  message's timestamp in Unix ms) and summaries
   `Kafka <topic>/<partition>/<offset>`. Each delivery logs `DEBUG Delivered message`, so at the
   default level a healthy stream logs nothing per message.
 - **Outbound Connector:** a caller's `write` returns without an error, and the Outbound
@@ -275,8 +285,12 @@ failure didn't come from Kafka).
 - **Topic not allowed**: a `BAD_REQUEST` handler error, not retried, when the write named a topic
   not in `KAFKA_TOPICS` (message `topic "x" isn't one this Outbound Connector writes to`; the
   allowlist is never shown to callers). Nothing was written.
+- **Bad input**: a `BAD_REQUEST` handler error, not retried, when the input isn't a valid
+  `WriteInput` (message `invalid write input: ` and what was wrong, such as `topic: required` or
+  `value: must be base64-encoded`). Nothing was written.
 - **Refused for good**: a non-retryable `INTERNAL` handler error, with Kafka's message, when Kafka
-  refused the message for good (such as one over the broker's size limit, `MESSAGE_TOO_LARGE`, or
+  refused the message for good (such as one over the topic's `max.message.bytes`, which the broker
+  checks after compression; the Outbound Connector doesn't check sizes itself: `MESSAGE_TOO_LARGE`, or
   `TOPIC_AUTHORIZATION_FAILED`). Nothing was written. Fix it before resending.
 
   ```go
@@ -287,17 +301,27 @@ failure didn't come from Kafka).
       // the message wasn't written; details.KafkaError is Kafka's code, such as MESSAGE_TOO_LARGE
   }
   ```
-- **Before giving up, a write tries again within the same attempt** if it failed with an error kgo
-  marks final but that a moment later can pass (`UNKNOWN_SERVER_ERROR`, the idempotent producer's
-  sequence and epoch errors): once at once, then once more halfway to the attempt's deadline if
-  that is still ahead. If it still fails, it is refused for good.
-- **Anything else** (Kafka unreachable, slow, or not acknowledging): a retryable `UNAVAILABLE`
-  handler error, with the same kind of cause and details. The caller's Temporal server retries it with its own backoff (1 second, growing to
+- **Anything else** (Kafka unreachable, slow, or not acknowledging; a retryable Kafka error such
+  as `NOT_ENOUGH_REPLICAS` that kgo still had after a few quick retries, about a second; a broker's
+  `UNKNOWN_SERVER_ERROR` or the idempotent producer's sequence and epoch errors, which kgo marks
+  final but a later attempt can pass): a retryable `UNAVAILABLE` handler error, with the same kind
+  of cause and details, naming Kafka's error when there is one. Each attempt writes once. A slow
+  acknowledgement (the broker took the message but acknowledged after the deadline) is retried
+  too, so the topic can hold copies with the same `dedupe-id`. The caller's Temporal server retries it with its own backoff (1 second, growing to
   at most 1 hour between attempts; `component.nexusoperations.retryPolicy.*`) until the caller's
   Nexus operation times out. The caller then gets a timeout error (`operation timed out (type:
   ScheduleToClose)`), not the Kafka error. While it retries, the reason is the last attempt's
   failure on the caller workflow's pending Nexus operation (`temporal workflow describe`), and the
   Outbound Connector's log has the Kafka client's errors.
+
+The Outbound Connector logs a write that failed for good at once: `ERROR Write failed for good;
+it won't be retried`, with `topic`, `kafkaError`, `retryable`, `handlerError` and `error`. It sums
+up the failures the caller's server retries, per topic, at most once a minute: the first at once,
+then `WARN 14 writes to topic "orders" failed in the last minute; last error: ...`, with `topic`,
+`failed`, `kafkaError` and `retryable`. It logs nothing while writes succeed. The line warns that
+repeated failures can make the caller's Temporal server stop sending writes to the endpoint, for
+every topic, for a while (its Nexus circuit breaker); the connector can't see that, since the
+requests then never reach it.
 
 ## Work out settings with the user
 
@@ -417,7 +441,13 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 - `GroupMember.Next` polls for one record at a time (`PollRecords(ctx, 1)`) and returns a
   `Message`, or an empty one when a rebalance is waiting.
 - `startOffset` and kgo's `ConsumeResetOffset` implement a consumer's `startFrom` for the Inbound
-  Connector. The topic is an argument everywhere (`Identify`, `ReadLast`, `NewGroupMember`), not
+  Connector: with no committed offset, and when the committed offset is no longer in the log
+  (retention, or a recreated topic), which `chooseStarts` logs as a WARN (`warnCommitGone`).
+  `newest` holds only on the group's first start: once the group has a commit on any partition of
+  the topic (`groupStarted`, which asks Kafka for the whole topic's commits when the assigned
+  partitions have none), a partition with no commit, one added since, starts at oldest (INFO log).
+  `groupLogger` drops franz-go's "were we kicked from the group?" WARN while `chooseStarts`
+  commits: kgo logs it for that first commit on every first start, though the commit succeeded. The topic is an argument everywhere (`Identify`, `ReadLast`, `NewGroupMember`), not
   part of `Config`, since one process uses several. `TopicIdentity.Internal` marks a topic Kafka
   keeps for itself. `listBounds` serves both `GroupMember` and `ReadLast`.
 - `ConnectAtStartup(ctx, cfg, topics)` wraps `WaitForTopics`: `Identify` every topic every 5
@@ -427,35 +457,49 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 
 **`inbound/`**
 - `main.run` builds one `reader` per consumer (`newReader`: its own `GroupMember`, sender from
-  `newSender`, and logger `With("topic", ...)`; one dead-letter `Writer` shared, from `kafka.NewDeadLetterWriter`, whose limit on a record is each
-  dead-letter topic's `max.message.bytes`, not kgo's default of about 1 MB, so a dead letter for any
-  record Kafka accepted fits; if it can't read the topics' configs it warns and keeps the default) after `Ready` waits
-  for every consumer's topics, then `runReaders` runs them under `errgroup.WithContext`: the first
-  error cancels the rest, and each reader closes its member (leaving its group) before
-  `runReaders` returns.
+  `newSender`, and logger `With("topic", ...)`; one dead-letter `Writer` shared, from `kafka.NewWriter`:
+  the broker judges each dead letter against the dead-letter topic's `max.message.bytes`, after
+  compression, and a refusal comes back as `ErrRejected` within about a second (see `deadLetter`)) after `Ready` waits
+  for every consumer's topics, then `runReaders` runs each reader's `runRejoining` until ctx ends.
+  When `run` fails (a fetch error kgo can't recover from, such as a deleted topic or a failed
+  authorization), `runRejoining` closes the member (leaving the group; nothing more is committed, so
+  a message that was out is read again from the last commit), logs an ERROR, waits `rejoinBackoff`
+  (5s, doubling, at most 5m; reset after a run longer than the wait) and joins again with `join`,
+  while the other readers keep running. Each reader closes its member before `runReaders` returns.
+  `run` stops its `reportStatus` before returning, since `use` then swaps the member.
 - `reader.run` loops: `Next`, then `deliver`, then `Commit`, one message at a time.
   - `deliver` starts one operation whose input is `ReceiveInput{Value: string(value)}`, with the
     summary `Kafka <topic>/<partition>/<offset>`. A value that isn't valid UTF-8 goes to
     `deadLetter` with `errNotUTF8` instead, never sent.
   - `Commit` uses a context that survives shutdown.
 - `reader` sends each operation through a `nexussend.Sender` built by `newSender` in `main.go`:
-  `Retrying` around `Nexus`, one per consumer. There is no rate limit.
+  `Retrying` around `checkedSender` (`send.go`) around `Nexus`, one per consumer. There is no rate
+  limit. `checkedSender` encodes each input with the client's data converter (codec included) and
+  refuses one over `maxInputSize` (4 MiB, gRPC's limit on the server) as `ErrTooLarge` without
+  sending it, and says `can't reach Temporal` for `Unavailable` and deadline errors.
 - Only two things go to the dead-letter topic: a message whose value isn't valid UTF-8
   (`errNotUTF8`, checked before sending), and a message whose start the server refuses with an
   `InvalidArgument` saying the input exceeds the size limit, or that gRPC refuses as larger than its
-  message limit (`ResourceExhausted` with no cause, "message larger than max"), which comes first for
-  a large enough input (`refusedAsTooLarge`). Throttling and quotas (`ResourceExhausted` with a
+  message limit (`ResourceExhausted` with no cause, "message larger than max" or "message after
+  decompression larger than max", as a serviceerror or a plain gRPC status), which comes first for
+  a large enough input (`refusedAsTooLarge`), or that `checkedSender` refuses first. Throttling and quotas (`ResourceExhausted` with a
   cause) are retried. Every other error retries forever, so an outage stalls
   the stream instead of draining it into dead letters. A consumer's `deleteDeadLetters`
   makes `deadLetter` log and skip instead. A dead letter Kafka refuses for good (`ErrRejected`, such
-  as `MESSAGE_TOO_LARGE`) is logged as such, with the fix, and retried: the message is never dropped,
-  so the consumer waits, uncommitted, until the topic is fixed and the program restarted.
+  as `MESSAGE_TOO_LARGE`) is written again as `kafka.DeadLetterWithoutValue` (no key, value or
+  headers; `dead-letter-source`, `dead-letter-value-size`, the group and the reason), with an ERROR
+  naming the partition and offset. Only if Kafka refuses that too is it retried: the message is never
+  dropped, so the consumer waits, uncommitted, until the topic is fixed and the program restarted.
 - `reportStatus` (`status.go`) logs, per consumer, `Waiting for messages` with the member's partitions every
-  `INBOUND_STATUS_INTERVAL` (5m; 0 off) in which nothing was delivered.
-- The operation ID (`operationid.go`) is `kafka-<source>-<partition>-<offset>`. `sourceKey` hashes cluster ID,
+  `INBOUND_STATUS_INTERVAL` (5m; 0 off) in which nothing was delivered, or `Still delivering a
+  message`, waiting for its operation to start or (`deadLettering`) for the dead-letter topic.
+- The operation ID (`operationid.go`) is `kafka-<source>-<partition>-<offset>-<timestamp>` (Unix ms). `sourceKey` hashes cluster ID,
   topic ID, topic, and group as a JSON array, which can't be ambiguous, and the identity is
   fetched for every message. A message read again gets the same ID, so it is never delivered to
-  two operations.
+  two operations. The timestamp gives a different message at a reused position (a topic recreated
+  on brokers before 2.8, an unclean leader election) its own ID, rather than one that counts as
+  delivered. The release that added it changes IDs once: a message read again across that upgrade
+  may be delivered twice.
 
 **`outbound/` and `kafka/outbound/`**
 - `outbound/main.go` only calls `nexushost.Main(outbound.Connector{})` and exits with its error; the code is the
@@ -478,15 +522,33 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   `dedupe-id: kafka-write-<Nexus request ID>`, and returns the record as written, whose partition
   and offset only the log uses: the caller gets an empty `WriteOutput`.
   The caller's server stores the request ID with the operation, so it is the same on every attempt.
-- `kafka.Writer.Write` writes one record; its error wraps `ErrRejected` when kgo marks it not
-  retriable, except `retriedSoon` (`UNKNOWN_SERVER_ERROR` and the idempotent producer's sequence
-  and epoch errors), for which `kafka.RetrySoon` is true instead. `NewWriter` sets kgo's `MetadataMinAge` to
-  250ms: after a retryable error kgo refreshes metadata and checks the context only then, and at
-  its 5-second default a write overran its deadline and the Nexus request with it.
-- `topicWriter.writeOnce` (`write.go`) makes up to three tries within the attempt while the error
-  is `RetrySoon` (at once, then at halfway to the deadline); one left after the last try wraps
-  `ErrRejected`.
-- `handlerError` (`errors.go`) maps `topicNotAllowed` to `BAD_REQUEST`, `kafka.ErrRejected` to a
+- `kafka.Writer.Write` writes one record, once; its error wraps `ErrRejected` when kgo marks it not
+  retriable, except `retryableAnyway` (`UNKNOWN_SERVER_ERROR` and the idempotent producer's
+  sequence and epoch errors), which a later attempt can pass. `NewWriter` sets kgo's:
+  - `MetadataMinAge` to 250ms: after a retryable error kgo refreshes metadata and checks the
+    context only then, and at its 5-second default a write overran its deadline and the Nexus
+    request with it.
+  - `RecordRetries` to 4 (`writerRecordRetries`): at kgo's unlimited default a persistent
+    retryable error (`NOT_ENOUGH_REPLICAS`) ran to the deadline and came back as only `context
+    deadline exceeded`; now kgo gives up after about a second with Kafka's error. kgo ignores the
+    limit when it can't tell whether the record was written (`REQUEST_TIMED_OUT`,
+    `NOT_ENOUGH_REPLICAS_AFTER_APPEND`).
+  - `ProducerBatchMaxBytes` to 100 MiB (`writerMaxBatchBytes`, as high as kgo allows with its
+    default `BrokerMaxWriteBytes`): kgo's 1 MB default refused, before compression, records the
+    topic allowed. The broker decides, after compression. The Inbound Connector's dead letters use
+    `NewWriter` too.
+  - `RecordPartitioner` to `roundRobinKeyless`: keyed records hash as kgo's default does;
+    keyless ones go to the partitions in turn. kgo's default (uniform bytes, 64 KiB) kept every
+    one-at-a-time write on one partition.
+- `newService` (`service.go`) takes the input as a `converter.RawValue` and `decodeInput` decodes
+  it, so bad input is a `badInput` (`BAD_REQUEST`) naming each field's problem (the generated
+  decoder's violations), not the SDK's bare `cannot deserialize operation input`. It passes every
+  failed write to the instance's `failureReport` (`failures.go`, on `slog`): ERROR at once if
+  final; retryable ones counted per topic and logged as one WARN at most every
+  `failureReportInterval` (1 minute), the first at once, the rest by `flush`, which `run` calls
+  every second until `Close`. Tests set its `now`. The SDK itself also logs each handler error at
+  ERROR (`Handler returned error while processing Nexus task`), through the worker's logger.
+- `handlerError` (`errors.go`) maps `topicNotAllowed` and `badInput` to `BAD_REQUEST`, `kafka.ErrRejected` to a
   non-retryable `INTERNAL` handler error, and anything else to a retryable `UNAVAILABLE` one. Each
   has an `ApplicationError` cause with an empty type and a `WriteError` detail (Kafka's code from
   the wrapped `*kerr.Error`); the Go error itself is never the cause, since Temporal would type each
@@ -527,7 +589,8 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 - `callplugin`: the calling plugin, a worker plugin whose interceptor puts a service's endpoint in
   each workflow's and activity's context; `Endpoint` and `ActivityEndpoint` read it back.
 - `startup`: the Inbound Connector's `main`, and `nexushost`, are `startup.New`, `Config(err)` for its settings, `Temporal()` (client
-  options from `temporalclient.Options`, then the dial), `Problems()` (every problem in one error,
+  options from `temporalclient.Options`, then the dial, then `DescribeNamespace`: a namespace Temporal
+  says doesn't exist is a problem), `Problems()` (every problem in one error,
   exit), the startup report, then `Ready(ctx, waits...)`: the payload codec first, then
   `kafka.ConnectAtStartup`. `ErrStopped` means interrupted while waiting: stop quietly.
 - `temporalclient.Options(env)`: envconfig from env (TEMPORAL_* and the profile file), an error

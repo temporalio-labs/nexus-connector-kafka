@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	crand "crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -186,13 +187,34 @@ func source(t *testing.T, cfg kafka.Config, group string) string {
 	return sourceKey(id, testenv.Topic, group)
 }
 
-// opID is the operation ID for group "g" and the message at partition and offset.
+// opID is the operation ID for group "g" and the message at partition and offset, which must exist.
 func opID(t *testing.T, cfg kafka.Config, partition, offset int64) string {
 	t.Helper()
-	return fmt.Sprintf("kafka-%s-%d-%d", source(t, cfg, "g"), partition, offset)
+	return operationID(source(t, cfg, "g"), recordAt(t, cfg, partition, offset))
 }
 
-// Each message is its own operation, with the ID kafka-<source>-<partition>-<offset> and a summary
+// recordAt reads the test topic's message at partition and offset, with its timestamp as the
+// Inbound Connector reads it.
+func recordAt(t *testing.T, cfg kafka.Config, partition, offset int64) kafka.Record {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(cfg.Brokers...), kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{
+		testenv.Topic: {int32(partition): kgo.NewOffset().At(offset)},
+	}))
+	require.NoError(t, err)
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for ctx.Err() == nil {
+		if recs := cl.PollRecords(ctx, 1).Records(); len(recs) > 0 {
+			r := recs[0]
+			return kafka.Record{Topic: r.Topic, Partition: int64(r.Partition), Offset: r.Offset, Timestamp: r.Timestamp.UTC().Format(time.RFC3339Nano)}
+		}
+	}
+	t.Fatalf("no message at partition %d offset %d", partition, offset)
+	return kafka.Record{}
+}
+
+// Each message is its own operation, with the ID kafka-<source>-<partition>-<offset>-<timestamp> and a summary
 // saying where it came from, and within a partition messages start in order.
 func TestInbound_OneOperationPerMessageInOrder(t *testing.T) {
 	cfg := testenv.Kafka(t)
@@ -446,10 +468,11 @@ func TestInbound_IdentityIsCheckedForEveryMessage(t *testing.T) {
 	produce(t, cfg, 0, "m1")
 	starter.waitFor(t, 2)
 
+	first, again := recordAt(t, cfg, 0, 0), recordAt(t, cfg, 0, 1)
 	starter.mu.Lock()
 	defer starter.mu.Unlock()
-	require.Equal(t, operationID(sourceKey(kafka.TopicIdentity{Cluster: "c", TopicID: "first"}, testenv.Topic, "g"), kafka.Record{Offset: 0}), starter.ids[0])
-	require.Equal(t, operationID(sourceKey(second, testenv.Topic, "g"), kafka.Record{Offset: 1}), starter.ids[1])
+	require.Equal(t, operationID(sourceKey(kafka.TopicIdentity{Cluster: "c", TopicID: "first"}, testenv.Topic, "g"), first), starter.ids[0])
+	require.Equal(t, operationID(sourceKey(second, testenv.Topic, "g"), again), starter.ids[1])
 }
 
 // With deleteDeadLetters, a message that can't be delivered is deleted: nothing is written, and
@@ -488,13 +511,18 @@ func (w failingWriter) Write(context.Context, *kgo.Record) error {
 	return nil
 }
 
+// The ID is kafka-<source>-<partition>-<offset>-<timestamp in Unix ms>. The same message read again
+// gets the same ID; a different message at the same position (offsets reused) gets another.
 func TestOperationID(t *testing.T) {
-	rec := kafka.Record{Topic: "orders", Partition: 2, Offset: 41, Value: []byte("v")}
-	require.Equal(t, "kafka-src-2-41", operationID("src", rec))
-	again := kafka.Record{Topic: "orders", Partition: 2, Offset: 41, Value: []byte("v"), Timestamp: "later"}
+	const ts = "2026-12-07T10:00:00.123Z"
+	rec := kafka.Record{Topic: "orders", Partition: 2, Offset: 41, Timestamp: ts, Value: []byte("v")}
+	require.Equal(t, "kafka-src-2-41-1796637600123", operationID("src", rec))
+	again := kafka.Record{Topic: "orders", Partition: 2, Offset: 41, Timestamp: ts, Value: []byte("v")}
 	require.Equal(t, operationID("src", rec), operationID("src", again), "a message read again gets the same ID")
-	require.NotEqual(t, operationID("src", rec), operationID("src", kafka.Record{Partition: 2, Offset: 42}))
-	require.NotEqual(t, operationID("src", rec), operationID("src", kafka.Record{Partition: 3, Offset: 41}))
+	reused := kafka.Record{Topic: "orders", Partition: 2, Offset: 41, Timestamp: "2026-12-08T09:00:00Z", Value: []byte("other")}
+	require.NotEqual(t, operationID("src", rec), operationID("src", reused), "another message at a reused offset gets another ID")
+	require.NotEqual(t, operationID("src", rec), operationID("src", kafka.Record{Partition: 2, Offset: 42, Timestamp: ts}))
+	require.NotEqual(t, operationID("src", rec), operationID("src", kafka.Record{Partition: 3, Offset: 41, Timestamp: ts}))
 }
 
 // The source key is stable, and differs for every part of the source, including names that
@@ -684,19 +712,23 @@ func TestReportStatus_StillDelivering(t *testing.T) {
 // running.
 func newConsumerReader(t *testing.T, cfg kafka.Config, topic, group string, sender nexussend.Sender) *reader {
 	t.Helper()
-	member, err := kafka.NewGroupMember(cfg, topic, group, kafka.StartFromOldest)
+	join := func() (*kafka.GroupMember, error) {
+		return kafka.NewGroupMember(cfg, topic, group, kafka.StartFromOldest)
+	}
+	member, err := join()
 	require.NoError(t, err)
-	return &reader{
-		member:            member,
+	r := &reader{
+		join:              join,
 		sender:            nexussend.NewRetrying(sender, func(int) time.Duration { return 10 * time.Millisecond }, slog.Default()),
-		identify:          member.Identity,
 		topic:             topic,
 		group:             group,
 		deleteDeadLetters: true,
 		logger:            slog.Default().With("topic", topic),
 		retryDelay:        func(int) time.Duration { return 10 * time.Millisecond },
-		partitions:        member.Partitions,
+		rejoinDelay:       func(int) time.Duration { return 10 * time.Millisecond },
 	}
+	r.use(member)
+	return r
 }
 
 // groupMembers is how many members group has in Kafka.
@@ -710,28 +742,54 @@ func groupMembers(t *testing.T, cfg kafka.Config, group string) int {
 	return len(groups[group].Members)
 }
 
-// When one consumer fails, every consumer stops: runReaders returns that consumer's error, and every member,
-// the healthy consumer's too, has left its group, so the partitions go to other Inbound Connectors.
-func TestRunReaders_OneConsumerFailingStopsEveryConsumer(t *testing.T) {
+// When one consumer's reading fails, such as a deleted topic or a failed authorization, that
+// consumer logs why, leaves its group, and joins again after a delay, carrying on from its last
+// commit; the other consumers never stop. Stopping leaves every group.
+func TestRunReaders_FailedConsumerRejoins(t *testing.T) {
+	buf := &syncBuffer{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
 	cfg := testenv.Kafka(t)
 	produce(t, cfg, 0, "c0")
 	starter := newFakeStarter()
 	customers := newConsumerReader(t, cfg, testenv.Topic, "customers-group", starter)
 	orders := newConsumerReader(t, cfg, testenv.OrdersTopic, "orders-group", starter)
+	failing := customers.member
 
-	done := make(chan error, 1)
-	go func() { done <- runReaders(context.Background(), []*reader{customers, orders}) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { runReaders(ctx, []*reader{customers, orders}); close(done) }()
 	starter.waitFor(t, 1)
 	require.Eventually(t, func() bool { return groupMembers(t, cfg, "orders-group") == 1 }, 20*time.Second, 50*time.Millisecond)
 
-	customers.member.Close() // its next read fails: the Kafka client is closed
+	failing.Close() // its next read fails: the Kafka client is closed
+	require.Eventually(t, func() bool { return strings.Contains(buf.String(), "Reading the topic failed") }, 20*time.Second, 50*time.Millisecond)
+	require.Contains(t, buf.String(), "level=ERROR")
+	require.Contains(t, buf.String(), "the Kafka client is closed")
+
+	produce(t, cfg, 0, "c1")
+	produceTo(t, cfg, testenv.OrdersTopic, 1, "o0")
+	starter.waitFor(t, 3)
+	require.ElementsMatch(t, []string{"c0", "c1", "o0"}, starter.values(), "c0 isn't delivered again: the rejoined member starts at the commit")
 	select {
-	case err := <-done:
-		require.ErrorContains(t, err, `streaming the topic "customers" stopped`)
-	case <-time.After(30 * time.Second):
-		t.Fatal("runReaders didn't stop when a consumer failed")
+	case <-done:
+		t.Fatal("runReaders stopped when one consumer failed")
+	default:
 	}
-	require.Zero(t, groupMembers(t, cfg, "orders-group"), "the healthy consumer left its group")
+	require.Equal(t, 1, groupMembers(t, cfg, "orders-group"), "the healthy consumer stayed in its group")
+
+	cancel()
+	<-done
+	require.Zero(t, groupMembers(t, cfg, "customers-group"))
+	require.Zero(t, groupMembers(t, cfg, "orders-group"))
+}
+
+func TestRejoinBackoff(t *testing.T) {
+	require.Equal(t, 5*time.Second, rejoinBackoff(1))
+	require.Equal(t, 10*time.Second, rejoinBackoff(2))
+	require.Equal(t, 5*time.Minute, rejoinBackoff(7))
+	require.Equal(t, 5*time.Minute, rejoinBackoff(100))
 }
 
 // A consumer whose endpoint doesn't exist retries forever, and the other consumer still delivers.
@@ -747,10 +805,149 @@ func TestRunReaders_ConsumersAreIsolated(t *testing.T) {
 	orders := newConsumerReader(t, cfg, testenv.OrdersTopic, "orders-group", starter)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- runReaders(ctx, []*reader{customers, orders}) }()
+	done := make(chan struct{})
+	go func() { runReaders(ctx, []*reader{customers, orders}); close(done) }()
 	starter.waitFor(t, 1)
 	require.Equal(t, []string{"o0"}, starter.values())
 	cancel()
-	require.NoError(t, <-done, "stopping isn't an error")
+	<-done
+}
+
+// refusingWriter is a dead-letter writer that refuses for good every record refuse says to, and
+// records the rest.
+type refusingWriter struct {
+	mu      sync.Mutex
+	refuse  func(*kgo.Record) bool
+	tries   int
+	written []*kgo.Record
+}
+
+func (w *refusingWriter) Write(_ context.Context, rec *kgo.Record) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tries++
+	if w.refuse(rec) {
+		return fmt.Errorf("%w: MESSAGE_TOO_LARGE", kafka.ErrRejected)
+	}
+	w.written = append(w.written, rec)
+	return nil
+}
+
+func headerMap(rec *kgo.Record) map[string]string {
+	headers := map[string]string{}
+	for _, h := range rec.Headers {
+		headers[h.Key] = string(h.Value)
+	}
+	return headers
+}
+
+// A dead letter Kafka refuses for good, such as one too large for the dead-letter topic, is written
+// without the message's value, key and headers, with where it was, its size and why, so the
+// consumer goes on instead of retrying forever; and the log names where the message is.
+func TestDeadLetter_RefusedForGoodIsWrittenWithoutTheValue(t *testing.T) {
+	var buf syncBuffer
+	w := &refusingWriter{refuse: func(rec *kgo.Record) bool { return len(rec.Value) > 0 }}
+	r := &reader{deadLetters: w, deadLetterTopic: "dead", group: "g", logger: slog.New(slog.NewTextHandler(&buf, nil)),
+		retryDelay: func(int) time.Duration { return time.Millisecond }}
+	rec := kafka.Record{Topic: "events", Partition: 3, Offset: 41, Key: []byte("k"), Value: []byte("too large"),
+		Headers: []kgo.RecordHeader{{Key: "h", Value: []byte("x")}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, r.deadLetter(ctx, rec, errNotUTF8))
+
+	require.Len(t, w.written, 1)
+	dl := w.written[0]
+	require.Equal(t, "dead", dl.Topic)
+	require.Empty(t, dl.Value)
+	require.NotNil(t, dl.Value, "empty, not a tombstone")
+	require.Nil(t, dl.Key)
+	headers := headerMap(dl)
+	require.NotContains(t, headers, "h")
+	require.Equal(t, "events/3/41", headers[kafka.DeadLetterSourceHeader])
+	require.Equal(t, "9", headers[kafka.DeadLetterValueSizeHeader])
+	require.Equal(t, "g", headers[kafka.DeadLetterGroupHeader])
+	require.Contains(t, headers[kafka.DeadLetterReasonHeader], "not valid UTF-8")
+	require.Contains(t, headers[kafka.DeadLetterReasonHeader], "MESSAGE_TOO_LARGE")
+	require.Contains(t, buf.String(), "level=ERROR")
+	require.Contains(t, buf.String(), "written without the message's value")
+	require.Contains(t, buf.String(), "partition=3 offset=41")
+}
+
+// If Kafka refuses even the dead letter without the value, the message isn't dropped: it retries
+// until ctx ends, logging where the message is.
+func TestDeadLetter_RefusedEvenWithoutTheValueIsRetried(t *testing.T) {
+	var buf syncBuffer
+	w := &refusingWriter{refuse: func(*kgo.Record) bool { return true }}
+	r := &reader{deadLetters: w, deadLetterTopic: "dead", group: "g", logger: slog.New(slog.NewTextHandler(&buf, nil)),
+		retryDelay: func(int) time.Duration { return time.Millisecond }}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, r.deadLetter(ctx, kafka.Record{Topic: "events", Partition: 3, Offset: 41, Value: []byte("v")}, errNotUTF8), context.DeadlineExceeded)
+	require.Empty(t, w.written)
+	require.Greater(t, w.tries, 4)
+	require.Contains(t, buf.String(), "even without the message's value")
+	require.Contains(t, buf.String(), "partition=3 offset=41")
+}
+
+// While a message waits on the dead-letter topic, the status line says so.
+func TestReportStatus_WaitingOnTheDeadLetterTopic(t *testing.T) {
+	var buf syncBuffer
+	r := &reader{topic: "events", statusInterval: 20 * time.Millisecond, partitions: func() []int32 { return []int32{0} }, logger: slog.New(slog.NewTextHandler(&buf, nil))}
+	r.lastDelivered.Store(time.Now().Add(-time.Hour).UnixNano())
+	r.deliveryStarted.Store(time.Now().Add(-time.Minute).UnixNano())
+	r.deadLettering.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.reportStatus(ctx)
+	require.Eventually(t, func() bool { return strings.Contains(buf.String(), "waiting for the dead-letter topic") }, 2*time.Second, 10*time.Millisecond)
+	require.NotContains(t, buf.String(), "waiting for its operation to start")
+}
+
+type writerFunc func(context.Context, *kgo.Record) error
+
+func (f writerFunc) Write(ctx context.Context, rec *kgo.Record) error { return f(ctx, rec) }
+
+// A dead letter that can't be written yet is retried, and each retry's log names where the message is.
+func TestDeadLetter_RetryLogNamesTheMessage(t *testing.T) {
+	var buf syncBuffer
+	r := &reader{deadLetterTopic: "dead", group: "g", logger: slog.New(slog.NewTextHandler(&buf, nil)),
+		retryDelay:  func(int) time.Duration { return time.Millisecond },
+		deadLetters: writerFunc(func(context.Context, *kgo.Record) error { return errors.New("broker unreachable") })}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	require.Error(t, r.deadLetter(ctx, kafka.Record{Topic: "events", Partition: 3, Offset: 41}, errNotUTF8))
+	require.Contains(t, buf.String(), `msg="Could not write to the dead-letter topic; retrying"`)
+	require.Regexp(t, `Could not write to the dead-letter topic; retrying".*deadLetterTopic=dead partition=3 offset=41`, buf.String())
+}
+
+// With a real dead-letter writer: a dead letter over the dead-letter topic's max.message.bytes is
+// refused by the broker (MESSAGE_TOO_LARGE), so it is written without the value, and the stream
+// carries on past the message.
+func TestInbound_DeadLetterTooLargeForItsTopicIsWrittenWithoutTheValue(t *testing.T) {
+	cfg := testenv.Kafka(t)
+	cl, err := kgo.NewClient(kgo.SeedBrokers(cfg.Brokers...))
+	require.NoError(t, err)
+	limit := "2000"
+	resp, err := kadm.NewClient(cl).AlterTopicConfigs(context.Background(),
+		[]kadm.AlterConfig{{Op: kadm.SetConfig, Name: "max.message.bytes", Value: &limit}}, testenv.DeadLetterTopic)
+	cl.Close()
+	require.NoError(t, err)
+	require.NoError(t, resp[0].Err)
+
+	value := make([]byte, 10_000)
+	_, _ = crand.Read(value) // random, so compression can't shrink it under the limit
+	value[0] = 0xff          // never valid UTF-8, so it goes to the dead-letter topic
+	produceRecords(t, cfg, &kgo.Record{Value: value}, &kgo.Record{Value: []byte("good")})
+	starter := newFakeStarter()
+	startInbound(t, cfg, "g", starter)
+	starter.waitFor(t, 1)
+	require.Equal(t, []string{"good"}, starter.values())
+
+	dls := deadLetters(t, cfg, 1)
+	require.Len(t, dls, 1)
+	require.Empty(t, dls[0].Value)
+	headers := headerMap(dls[0])
+	require.Equal(t, testenv.Topic+"/0/0", headers[kafka.DeadLetterSourceHeader])
+	require.Equal(t, "10000", headers[kafka.DeadLetterValueSizeHeader])
+	require.Contains(t, headers[kafka.DeadLetterReasonHeader], "MESSAGE_TOO_LARGE")
 }

@@ -27,8 +27,10 @@ type Program struct {
 	Name     string // for people, such as "Outbound Connector"
 	Command  string // how to run it, such as "go run ./cmd/outbound"
 	Sections []*Section
-	// Rules check variables against each other once each is valid on its own, such as "set A or B,
-	// not both". Each returns every problem it finds, joined, or nil.
+	// Rules check variables against each other, such as "set A or B, not both". Each returns every
+	// problem it finds, joined, or nil. They run even when a variable is invalid on its own, so one
+	// run reports every problem: a rule must skip what it can't judge from an invalid value, which is
+	// reported already.
 	Rules []func(env Env) error
 }
 
@@ -221,8 +223,8 @@ func (f *Family) Lookup(env Env, name string) (value string, ok bool) {
 }
 
 // Load checks every variable, family and rule of p in env and returns their parsed values. It
-// reports every problem at once, joined, one per line, and runs the rules only if every variable
-// and family is valid.
+// reports every problem at once, joined, one per line: an invalid variable doesn't keep the rules
+// from running.
 func (p *Program) Load(env Env) (*Values, error) {
 	vals := &Values{parsed: map[any]any{}}
 	var errs []error
@@ -243,9 +245,6 @@ func (p *Program) Load(env Env) (*Values, error) {
 			vals.parsed[f] = parsed
 			errs = append(errs, err)
 		}
-	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
 	}
 	for _, rule := range p.Rules {
 		errs = append(errs, rule(env))

@@ -4,6 +4,9 @@
 package temporalclient
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/codec"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/report"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
@@ -17,6 +20,9 @@ import (
 // (TEMPORAL_CODEC_ENDPOINT, or codecs compiled in), every payload, and every error's message and
 // details, goes through it: see the codec package.
 func Options(env settings.Env) (client.Options, error) {
+	if err := checkSwitches(env); err != nil {
+		return client.Options{}, err
+	}
 	opts, err := load(env)
 	if err != nil {
 		return client.Options{}, err
@@ -24,6 +30,10 @@ func Options(env settings.Env) (client.Options, error) {
 	if opts.Namespace == "" {
 		return client.Options{}, settings.Required("TEMPORAL_NAMESPACE",
 			"the namespace the program runs in (or set namespace in the Temporal profile file)")
+	}
+	if strings.TrimSpace(opts.Namespace) == "" {
+		return client.Options{}, fmt.Errorf("the namespace (TEMPORAL_NAMESPACE, or namespace in the Temporal profile file) "+
+			"is only whitespace, %q: set it to the namespace the program runs in", opts.Namespace)
 	}
 	// After the namespace is known: the codec server is told it.
 	if _, err := codec.Apply(env, &opts); err != nil {
@@ -44,6 +54,19 @@ func Section(env settings.Env, opts client.Options) report.Section {
 		{Name: "address", Value: address},
 		{Name: "payload codec", Value: codec.Describe(env)},
 	}}
+}
+
+// checkSwitches refuses a TLS switch envconfig can't read: envconfig ignores it, so a typo such as
+// TEMPORAL_TLS=yes would silently connect without TLS.
+func checkSwitches(env settings.Env) error {
+	for _, name := range []string{"TEMPORAL_TLS", "TEMPORAL_TLS_DISABLE_HOST_VERIFICATION"} {
+		switch v := settings.Get(env, name); strings.ToLower(v) {
+		case "", "true", "false", "1", "0":
+		default:
+			return fmt.Errorf("%s must be true, false, 1 or 0, not %q", name, v)
+		}
+	}
+	return nil
 }
 
 func load(env settings.Env) (client.Options, error) {

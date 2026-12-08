@@ -1,43 +1,45 @@
 # Setup
 
-How to configure and run the Kafka connector's two programs: the Inbound Connector and the Outbound
-Connector. For a guided walkthrough with a local dev server and Docker Kafka, see
-[Testing](testing.md).
+How to configure and run the Kafka connector's two programs, the Inbound Connector and the Outbound
+Connector. To try both locally first, with a dev server and Docker Kafka, see [Testing](testing.md).
+
+Most settings have defaults you can keep. Two things help you get the rest right:
+
+- **The setup page** tests your configuration before you run anything: run `make configui` and open
+  <http://localhost:8090>. See [Test your settings](#test-your-settings).
+- **Startup checks.** Each program checks all its settings when it starts, and won't start if
+  anything is wrong. It lists every problem at once, so you can fix them in one go.
 
 ## Prerequisites
 
 - **Go 1.26** or later.
-- **Temporal CLI 1.9.1** or later (it includes Temporal Server 1.32). Check with
-  `temporal --version`.
-- **Docker**, for the local Kafka (if using the demo setup).
+- **Temporal CLI 1.9.1** or later (Temporal Server 1.32) for a local dev server, or Temporal Cloud.
+- **Docker**, for the local Kafka in the demo.
 
 ## Run the Inbound Connector
 
-The Inbound Connector streams every message from one or more Kafka topics into Temporal as it
-arrives. Each topic is a **consumer**: for each, it joins a consumer group and starts one standalone
-Nexus operation per message, one message at a time, through the consumer's Nexus endpoint.
+The Inbound Connector reads one or more Kafka topics. Each topic is a **consumer**: it joins a
+consumer group and starts one Nexus operation per message, through the consumer's Nexus endpoint.
 
 ### 1. Implement the receiver
 
-Implement `KafkaMessageReceiver.receive` — a Nexus service you write, in any Temporal SDK. Its
-input is `ReceiveInput`, an object with one field, `value`: the message's value as a string, and
-nothing else (no topic, key, headers or offset), so it needs to know nothing about Kafka (schema in
-`kafka.nexusrpc.yaml`; Go types in `generated/kafkaapi`). A null value (tombstone) or an empty one arrives
-as `""`. A message whose value isn't valid UTF-8 is never sent: it goes to the dead-letter topic.
-Its output, `ReceiveOutput`, is empty. Back it with a workflow so the work is durable.
-`test/inboundreceiver/main.go` is a working Go example to copy. One receiver can serve several
-consumers, or each consumer can have its own; the receiver can't tell which topic a message came from,
-so give consumers whose messages need different handling their own receivers.
+Implement `KafkaMessageReceiver.receive`, a Nexus service you write in any Temporal SDK. Its input
+is `ReceiveInput`, one field, `value`: the message's value as a string (`""` for an empty or null
+value). Its output, `ReceiveOutput`, is empty. The schema is in
+[`kafka.nexusrpc.yaml`](../kafka.nexusrpc.yaml); Go types are in `generated/kafkaapi`.
+[`test/inboundreceiver/main.go`](../test/inboundreceiver/main.go) is a working Go example to copy.
 
-Make the receiver idempotent. Delivery is at least once: a message read again gets the same
-operation ID, so it never starts a second operation. Base the workflow ID on the Nexus request ID,
-which is the same on every attempt to start one operation, as the example does.
+- **Back it with a workflow**, so the work is durable.
+- **Make it idempotent.** Delivery is at least once. Base the workflow ID on the Nexus request ID,
+  which is the same on every attempt to start one operation, as the example does.
+- The receiver gets only the value: not the topic, key, headers or offset. One receiver can serve
+  several consumers, but can't tell them apart, so put anything it needs in the value.
 
 ### 2. Create the dead-letter topics
 
-For each consumer, create a topic in Kafka for undeliverable messages, or plan to set
-`deleteDeadLetters` to `true`. A consumer needs one or the other, not both. Consumers can share a
-dead-letter topic, but it can't be a topic any consumer streams.
+Messages that can't be delivered (a value that isn't valid UTF-8 text, or one too large for an
+operation) go to a dead-letter topic. Create one in Kafka, or set the consumer's
+`deleteDeadLetters` to `true` to log and skip them instead. Consumers can share a dead-letter topic.
 
 ### 3. Create the Nexus endpoints
 
@@ -55,8 +57,8 @@ namespace to call it.
 
 ### 4. Write the consumers, set environment variables and run
 
-The consumers are JSON, in `INBOUND_CONFIG` or in a file named by `INBOUND_CONFIG_FILE`. See
-[Inbound consumers](#inbound-consumers). The smallest has one consumer:
+The consumers are JSON, in `INBOUND_CONFIG` or in a file named by `INBOUND_CONFIG_FILE` (see
+[Inbound consumers](#inbound-consumers)). The smallest has one consumer:
 
 ```json
 {"consumers": [{"topic": "orders", "endpoint": "orders-receiver", "group": "orders-reader",
@@ -66,14 +68,9 @@ The consumers are JSON, in `INBOUND_CONFIG` or in a file named by `INBOUND_CONFI
 | Variable | Set it to |
 |---|---|
 | `KAFKA_BROKERS` | Your Kafka brokers, comma-separated `host:port`. |
-| `KAFKA_USERNAME`, `KAFKA_PASSWORD` | Your Kafka username and password, if your Kafka needs a login. See [Connecting to Kafka](#connecting-to-kafka). |
-| `KAFKA_TLS` | `true` if your Kafka needs encrypted connections, as hosted Kafka services do. |
-| `INBOUND_CONFIG` or `INBOUND_CONFIG_FILE` | The consumers, as JSON, or the path of a file holding them. Exactly one. |
-| `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` | Your Temporal server and namespace, such as `connectors` (required: no default), plus `TEMPORAL_API_KEY` for Temporal Cloud. The namespace needs standalone Nexus operations. |
-
-To work them out and test them in a browser first, use the
-[setup page](#work-out-your-settings-in-a-browser). Every variable the Inbound Connector reads is in
-[Environment variables](#environment-variables).
+| `KAFKA_USERNAME`, `KAFKA_PASSWORD`, `KAFKA_TLS` | If your Kafka needs a login or TLS. See [Connecting to Kafka](#connecting-to-kafka). |
+| `INBOUND_CONFIG` or `INBOUND_CONFIG_FILE` | The consumers, as JSON, or the path of a file holding them. |
+| `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` | Your Temporal server and namespace, such as `connectors`, plus `TEMPORAL_API_KEY` for Temporal Cloud. The namespace needs standalone Nexus operations (see [Starting Temporal](#starting-temporal)). |
 
 Then run:
 
@@ -83,44 +80,23 @@ go run ./inbound
 # or build first: go build -o bin/ ./inbound && ./bin/inbound
 ```
 
-The Inbound Connector waits until Kafka has every consumer's topic and dead-letter topic before it
-starts any consumer. If one consumer stops on an error, the others stop too, every consumer group is
-left, and the process exits with an error, for your process manager to restart. Changing the consumers
+**To go faster**, run more Inbound Connectors with the same consumers, up to one per partition. They
+share each consumer's group, and Kafka splits the partitions between them. Changing the consumers
 takes a restart.
-
-Each consumer reads one message at a time and starts roughly one operation per round trip to
-Temporal. Scale out by running more Inbound Connectors with the same consumers, up to one per
-partition of the busiest topic. Every process runs every consumer; Inbound Connectors with the same consumers share each
-consumer's Kafka consumer group (its `group`). To give a busy topic processes of its own, run it
-in a separate deployment with its own consumers.
 
 ## Run the Outbound Connector
 
-The Outbound Connector serves `KafkaService` with a `write` operation. Each write names its topic,
-which must be one the Outbound Connector allows (`KAFKA_TOPICS`). To consume a topic, use the
-Inbound Connector.
+The Outbound Connector serves `KafkaService.write`, which writes one message to a topic it allows.
 
 ### 1. Set environment variables and run
 
 | Variable | Set it to |
 |---|---|
 | `KAFKA_BROKERS` | Your Kafka brokers, comma-separated `host:port`. |
-| `KAFKA_TOPICS` | The topics callers may write to, comma-separated exact names. A write to any other topic fails as a bad request and writes nothing. |
-| `KAFKA_USERNAME`, `KAFKA_PASSWORD` | Your Kafka username and password, if your Kafka needs a login. See [Connecting to Kafka](#connecting-to-kafka). |
-| `KAFKA_TLS` | `true` if your Kafka needs encrypted connections, as hosted Kafka services do. |
-| `NEXUS_TASK_QUEUE` | The task queue to serve, such as `nexus-connector-kafka` (required: no default). Give each Outbound Connector in a namespace its own. |
-| `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` | Your Temporal server and namespace, such as `connectors` (required: no default), plus `TEMPORAL_API_KEY` for Temporal Cloud. The Outbound Connector needs no special server feature. |
-
-Everyone who can call the endpoint can write to every topic on the list. For callers with
-different access, run separate Outbound Connectors, each with its own `KAFKA_TOPICS` and
-`NEXUS_TASK_QUEUE`, behind endpoints of their own. Every listed topic must exist when the Outbound
-Connector starts; topics Kafka marks internal are refused. Changing the list takes a restart.
-
-To work them out and test them in a browser first, use the [setup
-page](#work-out-your-settings-in-a-browser). Every variable the Outbound Connector reads is in
-[Environment variables](#environment-variables).
-
-Then run:
+| `KAFKA_TOPICS` | The topics callers may write to, comma-separated exact names. Each must exist. |
+| `KAFKA_USERNAME`, `KAFKA_PASSWORD`, `KAFKA_TLS` | If your Kafka needs a login or TLS. See [Connecting to Kafka](#connecting-to-kafka). |
+| `NEXUS_TASK_QUEUE` | The task queue to serve, such as `nexus-connector-kafka`. |
+| `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE` | Your Temporal server and namespace, such as `connectors`, plus `TEMPORAL_API_KEY` for Temporal Cloud. |
 
 ```bash
 export TEMPORAL_NAMESPACE=connectors NEXUS_TASK_QUEUE=nexus-connector-kafka
@@ -128,9 +104,13 @@ go run ./outbound
 # or build first: go build -o bin/ ./outbound && ./bin/outbound
 ```
 
+Everyone who can call the endpoint can write to every listed topic. For callers with different
+access, run separate Outbound Connectors, each with its own `KAFKA_TOPICS`, `NEXUS_TASK_QUEUE` and
+endpoint. Changing the list takes a restart.
+
 ### 2. Create the Nexus endpoint
 
-Target the Outbound Connector's namespace and `NEXUS_TASK_QUEUE` exactly.
+Target the Outbound Connector's namespace and `NEXUS_TASK_QUEUE`:
 
 ```bash
 temporal operator nexus endpoint create \
@@ -140,10 +120,12 @@ temporal operator nexus endpoint create \
   --description-file ./endpoint-description.md
 ```
 
+Then call it from a workflow: [with the Go plugin](calling-with-plugin.md) or [through
+Nexus](calling-nexus.md).
+
 ## Starting Temporal
 
-The Inbound Connector's namespace needs standalone Nexus operations, a dynamic config value on a
-dev server. The Outbound Connector needs no special server feature.
+The Inbound Connector's namespace needs standalone Nexus operations. On a dev server:
 
 ```bash
 temporal server start-dev \
@@ -152,69 +134,40 @@ temporal server start-dev \
   --namespace kafka-test
 ```
 
-The `connectors` namespace is where the Inbound Connector and the Outbound Connector run.
-`kafka-test` is where test programs run. On Temporal Cloud, confirm with Temporal that standalone
-Nexus operations are enabled for the Inbound Connector's namespace.
+On Temporal Cloud, confirm with Temporal that standalone Nexus operations are enabled for the
+Inbound Connector's namespace. The Outbound Connector needs no special server feature.
 
-## Work out your settings in a browser
-
-To work out the variables in a form and test them before starting either program, run:
+## Test your settings
 
 ```bash
 make configui    # or: go run ./configui --addr localhost:8090
 ```
 
-and open <http://localhost:8090>. Choose the Inbound Connector or the Outbound Connector at the top.
-The page shows every variable in [Environment variables](#environment-variables) with its help and
-default, and the value set in the terminal you started it from. Secrets (`KAFKA_PASSWORD`,
-`TEMPORAL_API_KEY`) show only as set or not set; a secret you type is used for the test only, never
-shown again or saved. **Test** checks:
+Open <http://localhost:8090> and choose the Inbound Connector or the Outbound Connector. The page
+shows every variable with its help and default, filled in from the terminal you started it in. Fill
+in the rest and choose **Test**: it checks your settings as the program would, connects to Temporal
+and Kafka, and checks your endpoints and topics. For the consumers, **Insert example** fills in a
+starting point. The page ends with the `export` lines to set. It only answers on localhost, and never
+saves the secrets you type.
 
-- **Settings**: every variable, as the program checks them at startup, listing every problem at
-  once.
-- **Temporal**: it connects as the program would, then checks that the namespace exists. For the
-  Outbound Connector, it checks that a Nexus endpoint targets the namespace and `NEXUS_TASK_QUEUE`,
-  and shows the command to create one if none does.
-- **Kafka** (Outbound Connector): for each topic in `KAFKA_TOPICS`, it connects with the programs'
-  own Kafka code, finds the topic, and reads its last message, without joining a consumer group or
-  committing anything. A failure shows Kafka's whole error.
-- **Consumers** (Inbound Connector), once the consumers are valid: every consumer as resolved, with its
-  defaults filled in; that each consumer's endpoint exists, and where it leads; then, for each consumer,
-  its topic and last message, as above, and that its dead-letter topic exists.
-
-`INBOUND_CONFIG` is a text area with an **Insert example** button, which fills in an example with
-two consumers, and a link to [Inbound consumers](#inbound-consumers).
-
-The page ends with the `export` lines to set, with a `<set NAME>` placeholder for each secret. It
-never changes the program's environment, and it only answers on localhost, since it handles
-credentials.
-
-To try it against a local Kafka, run `test/kafka/scripts/configui.sh` from the repository root
-(requires Docker): it starts the local Kafka, seeds it, writes one more message to be the topic's
-last, and runs the page with the local Kafka's settings filled in. See [Testing](testing.md) for the
-full demo.
+To try it against the local Kafka, run `test/kafka/scripts/configui.sh` (requires Docker).
 
 ## Connecting to Kafka
 
-Kafka has two separate settings, and your Kafka may need both: whether the connection is
-encrypted (TLS), and how the program logs in. Whoever runs your Kafka can tell you which it uses,
-or look at the settings of a client that already connects (`security.protocol` and
-`sasl.mechanism` in a Java client's properties).
+Your Kafka may need encryption (TLS), a login, or both. Whoever runs your Kafka can tell you which,
+or look at a client that already connects (`security.protocol` and `sasl.mechanism`).
 
-**Encryption (TLS).** Set `KAFKA_TLS=true` if your Kafka needs it, as hosted Kafka services such as
-Confluent Cloud, AWS MSK, Aiven and Azure Event Hubs do. If your brokers' certificates come from
-your company's own certificate authority rather than a public one, set
-`KAFKA_TLS_SERVER_CA_CERT_PATH` to its certificate; this turns TLS on by itself.
+**TLS.** Set `KAFKA_TLS=true`, as hosted Kafka services such as Confluent Cloud, AWS MSK, Aiven and
+Azure Event Hubs need. If your brokers' certificates come from your company's own certificate
+authority, set `KAFKA_TLS_SERVER_CA_CERT_PATH` to its certificate.
 
 **Logging in.** Choose the one your Kafka uses:
 
 | Your Kafka logs in with | Set |
 |---|---|
 | Nothing | Nothing. |
-| A username and password | `KAFKA_USERNAME`, `KAFKA_PASSWORD`, and `KAFKA_SASL_MECHANISM` to how Kafka checks them: `SCRAM-SHA-256` (the default), `SCRAM-SHA-512` (AWS MSK, Strimzi), or `PLAIN` (Confluent Cloud API keys, Azure Event Hubs). |
-| A client certificate (mTLS) | `KAFKA_TLS_CLIENT_CERT_PATH` and `KAFKA_TLS_CLIENT_KEY_PATH`, the certificate and its private key, as PEM files. This turns TLS on by itself. |
-
-`PLAIN` sends the password as it is, so use it only with TLS.
+| A username and password | `KAFKA_USERNAME`, `KAFKA_PASSWORD`, and `KAFKA_SASL_MECHANISM`: `SCRAM-SHA-256` (the default), `SCRAM-SHA-512` (AWS MSK, Strimzi), or `PLAIN` (Confluent Cloud API keys, Azure Event Hubs). Use `PLAIN` only with TLS. |
+| A client certificate (mTLS) | `KAFKA_TLS_CLIENT_CERT_PATH` and `KAFKA_TLS_CLIENT_KEY_PATH`, as PEM files. |
 
 For example, Confluent Cloud:
 
@@ -226,58 +179,34 @@ export KAFKA_USERNAME=<API key>
 export KAFKA_PASSWORD=<API secret>
 ```
 
-The startup report shows the login method and whether TLS is on. If Kafka refuses the connection,
-see [Troubleshooting](troubleshooting.md#reading-startup-logs).
-
-Not supported yet: AWS IAM (MSK's own login), OAuth, and Kerberos.
+Not supported yet: AWS IAM (MSK's own login), OAuth, and Kerberos. If Kafka refuses the connection,
+see [Troubleshooting](troubleshooting.md#the-program-waits-for-kafka).
 
 ## Connecting to Temporal Cloud
 
 Both programs connect to Temporal the way the `temporal` CLI does: set `TEMPORAL_ADDRESS` to your
-namespace's gRPC endpoint, `TEMPORAL_NAMESPACE` to your namespace name, and `TEMPORAL_API_KEY`
-to an API key. The CLI's profile file and the other `TEMPORAL_*` variables in the
-[Temporal tables](#environment-variables) also work.
+namespace's gRPC endpoint, `TEMPORAL_NAMESPACE` to its name, and `TEMPORAL_API_KEY` to an API key.
+The CLI's profile file and the other `TEMPORAL_*` variables below also work.
 
-The namespace has no default: set `TEMPORAL_NAMESPACE` or the profile file's `namespace`, or the
-program won't start; the variable wins if both are set. Any name works, including `default`. These
-docs use `connectors`.
-
-Nexus connectors can share a namespace. They are kept apart by task queue: each serves its own
-(here `NEXUS_TASK_QUEUE`, such as `nexus-connector-kafka`, also required). Two Outbound Connectors
-in one namespace, such as one per group of callers, need different `NEXUS_TASK_QUEUE` values.
-Neither has a default, so a missing setting can't silently send work to another deployment's
-namespace or share its task queue.
-
-The Inbound Connector's namespace needs **standalone Nexus operations**. Confirm with Temporal
-that they are enabled for your namespace before running it. The Outbound Connector needs no special
-server feature.
+The namespace and `NEXUS_TASK_QUEUE` have no defaults, so a missing setting can't silently send work
+to another deployment. Connectors can share a namespace: each serves its own task queue.
 
 ## Inbound consumers
 
-The Inbound Connector's topics, and how each is delivered, are JSON: in `INBOUND_CONFIG`, or in a
-file named by `INBOUND_CONFIG_FILE` (set exactly one). A file is easier to keep in version control
-and to mount from a secret or config map; the variable is handy for a one-off.
+The Inbound Connector's consumers are JSON, in `INBOUND_CONFIG` or in a file named by
+`INBOUND_CONFIG_FILE` (set exactly one). A file is easier to keep in version control.
 
-The JSON has a `defaults` section, then `consumers`, one per topic. A consumer takes each setting from
-itself, else from `defaults`, else from the built-in default in the table below. `topic`,
-`endpoint` and `group` go on each consumer, never in `defaults`. `service` and `operation` have no
-built-in default: set them on each consumer or in `defaults`. An empty string (`""`) or `null` is the same as
-leaving the field out. A consumer that sets `deadLetterTopic` or `deleteDeadLetters` replaces the other
-from `defaults`, so one consumer can delete its dead letters while the rest send them to a topic.
-Parsing is strict: an unknown key, or a value of the wrong type, is an error, and every problem is
-reported at once, each naming its consumer (`consumers[1] (customers): ...`). Durations are strings, such
-as `"1s"` or `"24h"`.
+The JSON has `defaults`, then `consumers`, one per topic. Each consumer takes a setting from itself,
+else from `defaults`, else from the built-in default. `topic`, `endpoint` and `group` go on each
+consumer. Durations are strings, such as `"1s"` or `"24h"`.
 
-**Consumer groups.** Every consumer sets its `group`, used as it is; there is no default, so a
-missing setting can't silently share a consumer group with another deployment. Inbound Connectors
-with the same consumer and group share the group and split its partitions. No two consumers may have the
-same group, and no topic may be in two consumers.
+**Give each consumer its own `group`**, and never share it with any other Kafka consumer, or with an
+Inbound Connector in another environment. Inbound Connectors with the same consumers share the group
+and split its partitions.
 
-This example is also the setup page's **Insert example**: `defaults` lists every field that can
-have a default, with its built-in value (`service` and `operation`, which have none, name the
-contract's); the first consumer has only what can't come from `defaults`;
-the second sets every field, clearing the default dead-letter topic so that `deleteDeadLetters` can
-be on.
+This example is also the setup page's **Insert example**. The first consumer has only what can't
+come from `defaults`; the second sets every field, deleting its dead letters instead of keeping
+them.
 
 ```json
 {
@@ -316,18 +245,17 @@ The fields (generated from `setup/consumers.go` with `make docs`):
 | `group` | no: on each consumer | required | The consumer group the consumer joins, used as is. Inbound Connectors with the same group share the topic's partitions. Don't share it with any other consumer, or with an Inbound Connector in another environment; no two consumers may use the same group. |
 | `service` | yes | required | The Nexus service the receiver serves, such as `KafkaMessageReceiver`, the contract's name. Set it on the consumer or in `defaults`. |
 | `operation` | yes | required | The operation started for each message, such as `receive`, the contract's name. Its input is `{"value": ...}`, the message's value as a string; its output is ignored. Set it on the consumer or in `defaults`. |
-| `startFrom` | yes | `oldest` | Where a consumer group with no committed offset starts reading a partition: `oldest`, every message still in the topic, or `newest`, only messages written from then on. See [How it works](how-it-works.md#where-reading-starts). |
+| `startFrom` | yes | `oldest` | Where a partition starts when the consumer group has no committed offset for it, or its committed offset is no longer in the partition (retention removed it, or the topic was created again; a warning says so): `oldest`, every message still in the topic, or `newest`, only messages written from then on. `newest` is for the group's first start: once the group has a committed offset on any partition of the topic, a partition with none (one added since) starts at `oldest`, so nothing written to it is skipped. See [How it works](how-it-works.md#where-reading-starts). |
 | `deadLetterTopic` | yes | none | An existing topic, not one any consumer streams, for messages that can't be delivered: a value that isn't valid UTF-8, or one too large for an operation's input. Set this or `deleteDeadLetters`, not both. On a consumer, either one replaces the other from `defaults`. |
 | `deleteDeadLetters` | yes | `false` | `true` to log and skip messages that can't be delivered (a value that isn't valid UTF-8, or too large), instead of writing them to `deadLetterTopic`. |
-| `operationTimeout` | yes | `"24h"` | How long each operation may take, such as `"30m"` or `"24h"`. More than 0. |
+| `operationTimeout` | yes | `"24h"` | How long each operation may take, such as `"30m"` or `"24h"`. At least `"1s"`. |
 <!-- consumers:end -->
 
 ## Environment variables
 
-Set these where each program runs. The [setup page](#work-out-your-settings-in-a-browser) shows
-the same lists and tests your values. The tables below are generated from `setup/settings.go` and,
-for the Kafka variables both programs share, `setup/kafka.go`, with `make docs`: change a variable
-there, not here.
+Set these where each program runs. The [setup page](#test-your-settings) shows the same lists and
+tests your values. The tables are generated from `setup/settings.go` and `setup/kafka.go` with
+`make docs`: change a variable there, not here.
 
 <!-- settings:start -->
 **Inbound Connector** (`go run ./inbound`):
@@ -365,7 +293,7 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 | `TEMPORAL_API_KEY` (secret) |  | none | An API key, for a Temporal Cloud namespace that uses API key authentication. Turns on TLS unless `TEMPORAL_TLS` is `false`. |
 | `TEMPORAL_PROFILE` |  | default | The profile to read from the profile file. If it is set and the file has no such profile, the program can't connect; `default` may be missing. |
 | `TEMPORAL_CONFIG_FILE` |  | temporalio/temporal.toml in the user's config directory | The profile file, which `temporal config set` writes. A missing file is fine: only the variables apply. The user's config directory is `~/.config` on Linux (or `$XDG_CONFIG_HOME`) and `~/Library/Application Support` on macOS. |
-| `TEMPORAL_TLS` |  | on with an API key or any TLS setting, else off | `true` or `1` to connect with TLS, `false` or `0` not to. Any other value is ignored. |
+| `TEMPORAL_TLS` |  | on with an API key or any TLS setting, else off | `true` or `1` to connect with TLS, `false` or `0` not to. Any other value stops the program at startup. |
 | `TEMPORAL_TLS_CLIENT_CERT_PATH` |  | none | The path to the client certificate for mTLS, with `TEMPORAL_TLS_CLIENT_KEY_PATH`. |
 | `TEMPORAL_TLS_CLIENT_CERT_DATA` |  | none | The client certificate for mTLS itself, in PEM, instead of a path, with `TEMPORAL_TLS_CLIENT_KEY_DATA`. |
 | `TEMPORAL_TLS_CLIENT_KEY_PATH` |  | none | The path to the client certificate's private key, with `TEMPORAL_TLS_CLIENT_CERT_PATH`. |
@@ -373,7 +301,7 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 | `TEMPORAL_TLS_SERVER_CA_CERT_PATH` |  | the system's | The path to the CA certificate to verify the server with, for a server whose certificate the system doesn't trust. |
 | `TEMPORAL_TLS_SERVER_CA_CERT_DATA` |  | the system's | The CA certificate itself, in PEM, instead of a path. |
 | `TEMPORAL_TLS_SERVER_NAME` |  | the address's host | The name to expect on the server's certificate, and to send as SNI. |
-| `TEMPORAL_TLS_DISABLE_HOST_VERIFICATION` |  | false | `true` or `1` to accept a server certificate that doesn't name the host. For testing only. |
+| `TEMPORAL_TLS_DISABLE_HOST_VERIFICATION` |  | false | `true` or `1` to accept a server certificate that doesn't name the host. For testing only. A value other than `true`, `false`, `1` or `0` stops the program at startup. |
 | `TEMPORAL_CLIENT_AUTHORITY` |  | the address | The `:authority` header to send, for a proxy or load balancer that routes on it. |
 | `TEMPORAL_CODEC_ENDPOINT` |  | none: payloads are not encoded | A payload codec server, such as `https://codec.example.com`, to encrypt every payload the program sends to Temporal and decrypt every payload it reads, so data reaches Temporal only encrypted. The same codec server the Temporal UI uses works. The program checks it at startup and waits for it. See [Encryption](encryption.md). |
 | `TEMPORAL_CODEC_AUTH` (secret) |  | none | The `Authorization` header value to send to `TEMPORAL_CODEC_ENDPOINT`, such as `Bearer <token>`. |
@@ -432,7 +360,7 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 | `TEMPORAL_API_KEY` (secret) |  | none | An API key, for a Temporal Cloud namespace that uses API key authentication. Turns on TLS unless `TEMPORAL_TLS` is `false`. |
 | `TEMPORAL_PROFILE` |  | default | The profile to read from the profile file. If it is set and the file has no such profile, the program can't connect; `default` may be missing. |
 | `TEMPORAL_CONFIG_FILE` |  | temporalio/temporal.toml in the user's config directory | The profile file, which `temporal config set` writes. A missing file is fine: only the variables apply. The user's config directory is `~/.config` on Linux (or `$XDG_CONFIG_HOME`) and `~/Library/Application Support` on macOS. |
-| `TEMPORAL_TLS` |  | on with an API key or any TLS setting, else off | `true` or `1` to connect with TLS, `false` or `0` not to. Any other value is ignored. |
+| `TEMPORAL_TLS` |  | on with an API key or any TLS setting, else off | `true` or `1` to connect with TLS, `false` or `0` not to. Any other value stops the program at startup. |
 | `TEMPORAL_TLS_CLIENT_CERT_PATH` |  | none | The path to the client certificate for mTLS, with `TEMPORAL_TLS_CLIENT_KEY_PATH`. |
 | `TEMPORAL_TLS_CLIENT_CERT_DATA` |  | none | The client certificate for mTLS itself, in PEM, instead of a path, with `TEMPORAL_TLS_CLIENT_KEY_DATA`. |
 | `TEMPORAL_TLS_CLIENT_KEY_PATH` |  | none | The path to the client certificate's private key, with `TEMPORAL_TLS_CLIENT_CERT_PATH`. |
@@ -440,7 +368,7 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 | `TEMPORAL_TLS_SERVER_CA_CERT_PATH` |  | the system's | The path to the CA certificate to verify the server with, for a server whose certificate the system doesn't trust. |
 | `TEMPORAL_TLS_SERVER_CA_CERT_DATA` |  | the system's | The CA certificate itself, in PEM, instead of a path. |
 | `TEMPORAL_TLS_SERVER_NAME` |  | the address's host | The name to expect on the server's certificate, and to send as SNI. |
-| `TEMPORAL_TLS_DISABLE_HOST_VERIFICATION` |  | false | `true` or `1` to accept a server certificate that doesn't name the host. For testing only. |
+| `TEMPORAL_TLS_DISABLE_HOST_VERIFICATION` |  | false | `true` or `1` to accept a server certificate that doesn't name the host. For testing only. A value other than `true`, `false`, `1` or `0` stops the program at startup. |
 | `TEMPORAL_CLIENT_AUTHORITY` |  | the address | The `:authority` header to send, for a proxy or load balancer that routes on it. |
 | `TEMPORAL_CODEC_ENDPOINT` |  | none: payloads are not encoded | A payload codec server, such as `https://codec.example.com`, to encrypt every payload the program sends to Temporal and decrypt every payload it reads, so data reaches Temporal only encrypted. The same codec server the Temporal UI uses works. The program checks it at startup and waits for it. See [Encryption](encryption.md). |
 | `TEMPORAL_CODEC_AUTH` (secret) |  | none | The `Authorization` header value to send to `TEMPORAL_CODEC_ENDPOINT`, such as `Bearer <token>`. |

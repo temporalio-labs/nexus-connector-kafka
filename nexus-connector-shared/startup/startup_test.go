@@ -11,7 +11,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"google.golang.org/grpc"
 )
 
 // env is an environment with no Temporal profile file, the namespace ns, and vars.
@@ -125,4 +128,48 @@ func TestProblems_EmptyProgram(t *testing.T) {
 	s := New("", env(t, nil))
 	s.Config(errors.New("bad"))
 	require.EqualError(t, s.Problems(), "The program can't start:\nInvalid program configuration:\n  - bad")
+}
+
+// fakeClient is a client whose DescribeNamespace answers with describeErr.
+type fakeClient struct {
+	client.Client
+	describeErr error
+	closed      bool
+}
+
+func (c *fakeClient) WorkflowService() workflowservice.WorkflowServiceClient {
+	return fakeService{err: c.describeErr}
+}
+
+func (c *fakeClient) Close() { c.closed = true }
+
+type fakeService struct {
+	workflowservice.WorkflowServiceClient
+	err error
+}
+
+func (s fakeService) DescribeNamespace(context.Context, *workflowservice.DescribeNamespaceRequest, ...grpc.CallOption) (*workflowservice.DescribeNamespaceResponse, error) {
+	return &workflowservice.DescribeNamespaceResponse{}, s.err
+}
+
+// A namespace Temporal says doesn't exist is a startup problem, reported with the rest, rather than
+// a program that starts and then fails every call. Other answers, such as permission denied, aren't.
+func TestTemporal_NamespaceMustExist(t *testing.T) {
+	fake := &fakeClient{describeErr: serviceerror.NewNamespaceNotFound("ns")}
+	s := New("Inbound Connector", env(t, nil))
+	s.Dial = func(client.Options) (client.Client, error) { return fake, nil }
+	s.Config(errors.New("set TOKEN"))
+	s.Temporal()
+	require.EqualError(t, s.Problems(), "The Inbound Connector can't start:\n"+
+		"Invalid Inbound Connector configuration:\n  - set TOKEN\n"+
+		"Failed to connect to Temporal:\n  - namespace \"ns\" doesn't exist: create it, or set TEMPORAL_NAMESPACE to one that does")
+	require.True(t, fake.closed)
+
+	for _, answer := range []error{nil, serviceerror.NewPermissionDenied("not allowed", "")} {
+		s := New("Inbound Connector", env(t, nil))
+		s.Dial = func(client.Options) (client.Client, error) { return &fakeClient{describeErr: answer}, nil }
+		_, c := s.Temporal()
+		require.NotNil(t, c)
+		require.NoError(t, s.Problems())
+	}
 }

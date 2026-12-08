@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 )
@@ -40,9 +41,24 @@ func sourceKey(id kafka.TopicIdentity, topic, group string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// operationID identifies the operation for rec: its source (see sourceKey), partition and offset.
-// A message delivered again gets the same ID, so it matches the operation already started and is
-// never delivered to two operations.
+// operationID identifies the operation for rec: its source (see sourceKey), partition, offset and
+// timestamp (Unix milliseconds). A message delivered again gets the same ID, so it matches the
+// operation already started and is never delivered to two operations.
+//
+// The timestamp tells apart two different messages at the same position: on brokers before 2.8 a
+// topic deleted and created again has no new topic ID and restarts its offsets at 0, and an unclean
+// leader election can reuse offsets. Without it the new message would get an earlier message's ID,
+// which counts as delivered, so it would be skipped. A message read again keeps its timestamp.
 func operationID(source string, rec kafka.Record) string {
-	return fmt.Sprintf("kafka-%s-%d-%d", source, rec.Partition, rec.Offset)
+	return fmt.Sprintf("kafka-%s-%d-%d-%d", source, rec.Partition, rec.Offset, timestampMillis(rec.Timestamp))
+}
+
+// timestampMillis is ts, a Record's RFC 3339 timestamp, in Unix milliseconds, Kafka's own unit; 0
+// if it is empty or doesn't parse, which a record read from Kafka never is.
+func timestampMillis(ts string) int64 {
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return 0
+	}
+	return t.UnixMilli()
 }

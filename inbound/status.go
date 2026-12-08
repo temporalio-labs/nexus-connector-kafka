@@ -26,6 +26,10 @@ func (r *reader) reportStatus(ctx context.Context) {
 		}
 		if started := r.deliveryStarted.Load(); started != 0 {
 			// Retries, which log their own warnings.
+			if r.deadLettering.Load() {
+				r.logger.Info("Still delivering a message: waiting for the dead-letter topic to take it", "for", time.Since(time.Unix(0, started)).Round(time.Second).String())
+				continue
+			}
 			r.logger.Info("Still delivering a message: waiting for its operation to start", "for", time.Since(time.Unix(0, started)).Round(time.Second).String())
 			continue
 		}

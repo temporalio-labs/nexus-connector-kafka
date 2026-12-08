@@ -2,7 +2,9 @@ package settings
 
 import (
 	"fmt"
+	"math"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,12 +24,16 @@ func TextOr(def string) func(string) (string, error) {
 	}
 }
 
-// RequiredText is the parse function of a required variable that takes any value. what says what
-// to set it to, for the error when it is unset: "set NAME: what".
+// RequiredText is the parse function of a required variable that takes any value but only
+// whitespace, which would name nothing. what says what to set it to, for the error when it is
+// unset: "set NAME: what".
 func RequiredText(name, what string) func(string) (string, error) {
 	return func(v string) (string, error) {
 		if v == "" {
 			return "", Required(name, what)
+		}
+		if strings.TrimSpace(v) == "" {
+			return "", fmt.Errorf("%s is only whitespace, %q: set it to %s", name, v, what)
 		}
 		return v, nil
 	}
@@ -88,7 +94,9 @@ func Minutes(name string, def time.Duration) func(string) (time.Duration, error)
 			return def, nil
 		}
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
+		// The upper bound keeps the multiplication below from overflowing into a nonsense, even
+		// negative, duration.
+		if err != nil || n < 1 || n > math.MaxInt64/int(time.Minute) {
 			return 0, fmt.Errorf("%s must be a whole number of minutes, at least 1, not %q", name, v)
 		}
 		return time.Duration(n) * time.Minute, nil

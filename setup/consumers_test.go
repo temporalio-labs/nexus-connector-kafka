@@ -75,7 +75,37 @@ func TestParseConsumers_Strict(t *testing.T) {
 		`defaults: unknown key "operationtimeout"`+"\n"+
 		`consumers[0] (t): deleteDeadLetters must be true or false`+"\n"+
 		`consumers[0] (t): unknown key "groupPrefix"`+"\n"+
-		`consumers[0] (t): operationTimeout must be a duration as a string, such as "500ms" or "1h"`)
+		`consumers[0] (t): operationTimeout must be a duration as a string, such as "500ms" or "1h"`+"\n"+
+		`consumers[0] (t): set group: the Kafka consumer group it joins`+"\n"+
+		`consumers[0] (t): set service: the Nexus service the receiver serves, on the consumer or in defaults`+"\n"+
+		`consumers[0] (t): set operation: the operation started for each message, on the consumer or in defaults`)
+}
+
+// A field that doesn't parse doesn't hide the rules' problems, which are reported with it; the
+// rules don't report that field again.
+func TestParseConsumers_FieldErrorsDontHideRules(t *testing.T) {
+	_, err := ParseConsumers([]byte(`{
+		"defaults": {"service": 5, "operation": "op", "deleteDeadLetters": true},
+		"consumers": [{"topic": "t", "endpoint": "e", "group": "g", "startFrom": "latest"}, {"topic": "t", "endpoint": "e", "group": "g", "service": "S"}]}`))
+	require.EqualError(t, err, `defaults.service must be a string`+"\n"+
+		`consumers[0] (t): startFrom must be "oldest" or "newest", not "latest"`+"\n"+
+		`consumers[1] (t): the topic is in consumers[0] (t) too: each topic goes in one consumer`+"\n"+
+		`consumers[1] (t): the consumer group "g" is consumers[0] (t)'s too: each consumer needs its own group`)
+}
+
+// A key set twice in one object is an error, rather than the last one winning silently.
+func TestParseConsumers_DuplicateKeys(t *testing.T) {
+	_, err := ParseConsumers([]byte(`{
+		"defaults": {"service": "S", "operation": "op", "deleteDeadLetters": true, "service": "T"},
+		"consumers": [{"topic": "t", "endpoint": "e", "group": "g", "endpoint": "f"}],
+		"consumers": [{"topic": "u", "endpoint": "e", "group": "g"}]}`))
+	require.EqualError(t, err, `defaults.service is set twice: each key goes in once`+"\n"+
+		`consumers[0].endpoint is set twice: each key goes in once`+"\n"+
+		`consumers is set twice: each key goes in once`)
+
+	_, err = ParseConsumers([]byte(`{"consumers": [{"topic": "t", "endpoint": "e", "group": "g", "service": "S", "operation": "op", "deleteDeadLetters": true},
+		{"topic": "u", "endpoint": "e", "group": "h", "service": "S", "operation": "op", "deleteDeadLetters": true}]}`))
+	require.NoError(t, err, "the same key in two objects is fine")
 }
 
 // The batching, ordering and rate-limit settings are gone: a consumer that still sets them fails, in defaults or
@@ -112,7 +142,7 @@ func TestParseConsumers_Rules(t *testing.T) {
 			`consumers[1] (b): the consumer group "g" is consumers[0] (a)'s too: each consumer needs its own group`},
 		{"no group", `{"defaults": {"deleteDeadLetters": true, "service": "S", "operation": "op"}, "consumers": [{"topic": "a", "endpoint": "e"}, {"topic": "b", "endpoint": "e"}]}`,
 			"consumers[0] (a): set group: the Kafka consumer group it joins\nconsumers[1] (b): set group: the Kafka consumer group it joins"},
-		{"group in defaults", `{"defaults": {"group": "g", "deleteDeadLetters": true}, "consumers": [{"topic": "a", "endpoint": "e"}]}`,
+		{"group in defaults", `{"defaults": {"group": "g", "deleteDeadLetters": true, "service": "S", "operation": "op"}, "consumers": [{"topic": "a", "endpoint": "e"}]}`,
 			`defaults: unknown key "group": set it on each consumer`},
 		{"no service", `{"consumers": [{"topic": "t", "endpoint": "e", "group": "g", "operation": "op", "deleteDeadLetters": true}]}`,
 			"consumers[0] (t): set service: the Nexus service the receiver serves, on the consumer or in defaults"},
@@ -123,8 +153,10 @@ func TestParseConsumers_Rules(t *testing.T) {
 		{"dead letters to itself", `{"consumers": [{"topic": "a", "endpoint": "e", "group": "g", "service": "S", "operation": "op", "deadLetterTopic": "a"}]}`,
 			`consumers[0] (a): deadLetterTopic "a" is the topic consumers[0] (a) streams: dead letters must go to a topic no consumer reads`},
 		{"operation timeout", `{"consumers": [{"topic": "t", "endpoint": "e", "group": "g", "service": "S", "operation": "op", "deleteDeadLetters": true, "operationTimeout": "0s"}]}`,
-			"consumers[0] (t): operationTimeout must be more than 0"},
-		{"startFrom", `{"consumers": [{"topic": "t", "endpoint": "e", "deleteDeadLetters": true, "startFrom": "latest"}]}`,
+			"consumers[0] (t): operationTimeout must be at least 1s, not 0s: an operation that times out before its receiver can start work loses the message"},
+		{"operation timeout too short", `{"consumers": [{"topic": "t", "endpoint": "e", "group": "g", "service": "S", "operation": "op", "deleteDeadLetters": true, "operationTimeout": "1ns"}]}`,
+			"consumers[0] (t): operationTimeout must be at least 1s, not 1ns: an operation that times out before its receiver can start work loses the message"},
+		{"startFrom", `{"consumers": [{"topic": "t", "endpoint": "e", "group": "g", "service": "S", "operation": "op", "deleteDeadLetters": true, "startFrom": "latest"}]}`,
 			`consumers[0] (t): startFrom must be "oldest" or "newest", not "latest"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -147,7 +147,8 @@ func (m ReceiveOutput) MarshalJSON() ([]byte, error) {
 
 // WriteError The details of every error write returns, on the ApplicationError that is
 // the handler error's cause: which topic the write named, and Kafka's error code if
-// Kafka refused it. Nothing was written.
+// Kafka refused it. After a non-retryable error nothing was written; after a retryable
+// one the message may have been written, and the retry writes it again.
 type WriteError struct {
 	// Topic The topic the write named
 	Topic string `json:"topic"`

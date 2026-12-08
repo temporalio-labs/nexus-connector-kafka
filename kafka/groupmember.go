@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -26,7 +27,11 @@ type GroupMember struct {
 	client    *kgo.Client
 	ready     chan struct{} // closed once client is set, for the callbacks that use it
 	topic     string
+	group     string
 	startFrom StartFrom
+
+	// committingStarts is set while chooseStarts commits, for groupLogger.
+	committingStarts atomic.Bool
 
 	mu       sync.Mutex
 	wanted   chan struct{}  // closed when a rebalance is waiting for the message that is out
@@ -41,7 +46,7 @@ func NewGroupMember(cfg Config, topic, group string, startFrom StartFrom) (*Grou
 		reset = kgo.NewOffset().AtEnd()
 	}
 	m := &GroupMember{
-		ready: make(chan struct{}), topic: topic, startFrom: startFrom,
+		ready: make(chan struct{}), topic: topic, group: group, startFrom: startFrom,
 		wanted: make(chan struct{}), assigned: map[int32]bool{},
 	}
 	client, err := kgo.NewClient(cfg.readOpts(
@@ -55,6 +60,7 @@ func NewGroupMember(cfg Config, topic, group string, startFrom StartFrom) (*Grou
 		kgo.OnPartitionsAssigned(func(_ context.Context, _ *kgo.Client, p map[string][]int32) { m.assign(p) }),
 		kgo.OnPartitionsRevoked(func(_ context.Context, _ *kgo.Client, p map[string][]int32) { m.unassign(p, false) }),
 		kgo.OnPartitionsLost(func(_ context.Context, _ *kgo.Client, p map[string][]int32) { m.unassign(p, true) }),
+		kgo.WithLogger(groupLogger{Logger: clientLogger{level: cfg.clientLogLevel()}, committingStarts: &m.committingStarts}),
 	)...)
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka consumer: %w", err)
@@ -79,12 +85,23 @@ func (m *GroupMember) chooseStarts(ctx context.Context, fetched map[string]map[i
 	if err != nil {
 		return nil, err
 	}
+	groupStarted, err := m.groupStarted(ctx, parts)
+	if err != nil {
+		return nil, err
+	}
 	chosen := map[int32]kgo.EpochOffset{}
 	for part, off := range parts {
 		committed := off.EpochOffset().Offset // negative if the group has no commit for it
 		start, _ := starts.Lookup(m.topic, part)
 		end, _ := ends.Lookup(m.topic, part)
-		from := startOffset(committed, committed >= 0, start.Offset, end.Offset, m.startFrom)
+		from := startOffset(committed, committed >= 0, start.Offset, end.Offset, m.startFrom, groupStarted)
+		if committed < 0 && groupStarted && m.startFrom == StartFromNewest {
+			slog.Info("A partition new to the consumer group starts at its oldest message, though startFrom is newest: "+
+				"the group already reads the topic, so this partition was added since", "topic", m.topic, "partition", part, "startingAt", from)
+		}
+		if committed >= 0 && from != committed {
+			m.warnCommitGone(part, committed, start.Offset, end.Offset, from)
+		}
 		if from != committed {
 			chosen[part] = kgo.EpochOffset{Epoch: -1, Offset: from}
 			parts[part] = kgo.NewOffset().At(from).WithEpoch(-1)
@@ -94,6 +111,8 @@ func (m *GroupMember) chooseStarts(ctx context.Context, fetched map[string]map[i
 		return fetched, nil
 	}
 	var commitErr error
+	m.committingStarts.Store(true)
+	defer m.committingStarts.Store(false)
 	m.client.CommitOffsetsSync(ctx, map[string]map[int32]kgo.EpochOffset{m.topic: chosen},
 		func(_ *kgo.Client, _ *kmsg.OffsetCommitRequest, resp *kmsg.OffsetCommitResponse, err error) {
 			if err != nil {
@@ -110,6 +129,53 @@ func (m *GroupMember) chooseStarts(ctx context.Context, fetched map[string]map[i
 		return nil, fmt.Errorf("commit the starts chosen for %q: %w", m.topic, commitErr)
 	}
 	return fetched, nil
+}
+
+// groupStarted reports whether the group has a committed offset on any partition of the topic, for
+// startOffset. It matters only for newest and a partition with no commit. The assigned partitions'
+// commits (parts) usually answer it; otherwise it asks Kafka for the group's commits on the whole
+// topic, since another member may hold the partitions that have them.
+func (m *GroupMember) groupStarted(ctx context.Context, parts map[int32]kgo.Offset) (bool, error) {
+	if m.startFrom != StartFromNewest {
+		return false, nil
+	}
+	uncommitted := false
+	for _, off := range parts {
+		if off.EpochOffset().Offset >= 0 {
+			return true, nil
+		}
+		uncommitted = true
+	}
+	if !uncommitted {
+		return false, nil
+	}
+	resps, err := kadm.NewClient(m.client).FetchOffsets(ctx, m.group)
+	if err == nil {
+		err = resps.Error()
+	}
+	if err != nil {
+		return false, fmt.Errorf("fetch the committed offsets of group %q: %w", m.group, err)
+	}
+	for _, r := range resps[m.topic] {
+		if r.At >= 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// warnCommitGone logs that the group's committed offset for part is no longer in the log, so
+// startFrom chose where to start instead: retention removed it (such as after an outage longer than
+// the topic's retention), or the topic was deleted and created again.
+func (m *GroupMember) warnCommitGone(part int32, committed, oldest, end, from int64) {
+	attrs := []any{"topic", m.topic, "partition", part, "committed", committed, "oldest", oldest, "end", end,
+		"startFrom", m.startFrom, "startingAt", from}
+	if m.startFrom == StartFromNewest {
+		// Every message still in the partition is skipped, besides those retention removed.
+		attrs = append(attrs, "skippingAbout", end-oldest)
+	}
+	slog.Warn("The consumer group's committed offset is no longer in the partition: retention removed it, or the topic "+
+		"was deleted and created again; starting where startFrom says", attrs...)
 }
 
 // Identity asks Kafka for the topic's identity, through the member's own connection. It asks every

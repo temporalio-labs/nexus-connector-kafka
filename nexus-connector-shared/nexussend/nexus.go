@@ -10,6 +10,8 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Nexus starts each operation as a standalone Nexus operation on an endpoint. Send returns once
@@ -58,7 +60,9 @@ func (n *Nexus) Send(ctx context.Context, op Operation) error {
 // refusedAsTooLarge reports whether an operation was refused because its input is too large: the
 // one refusal that is about the messages, not the setup. That is the server's InvalidArgument
 // ("exceeds size limit"), or gRPC's own limit on a request's size, which comes first for a large
-// enough input: ResourceExhausted with no cause, saying "message larger than max". Other refusals,
+// enough input: ResourceExhausted with no cause, saying "message larger than max", or, as a server
+// says it, "message after decompression larger than max", which can arrive as a plain gRPC status
+// rather than a serviceerror. Other refusals,
 // including throttling and quotas (ResourceExhausted with a cause) and other InvalidArguments such
 // as an operation timeout the namespace doesn't allow, would refuse every message alike, so they
 // are retried, and the Inbound Connector waits for the setup to be fixed rather than sending every
@@ -68,7 +72,13 @@ func refusedAsTooLarge(err error) bool {
 	if errors.As(err, &invalid) && strings.Contains(invalid.Error(), "exceeds size limit") {
 		return true
 	}
+	overGRPCLimit := func(msg string) bool {
+		return strings.Contains(msg, "message larger than max") || strings.Contains(msg, "message after decompression larger than max")
+	}
 	var exhausted *serviceerror.ResourceExhausted
-	return errors.As(err, &exhausted) && exhausted.Cause == enumspb.RESOURCE_EXHAUSTED_CAUSE_UNSPECIFIED &&
-		strings.Contains(exhausted.Error(), "message larger than max")
+	if errors.As(err, &exhausted) {
+		return exhausted.Cause == enumspb.RESOURCE_EXHAUSTED_CAUSE_UNSPECIFIED && overGRPCLimit(exhausted.Error())
+	}
+	st, ok := status.FromError(err)
+	return ok && st.Code() == codes.ResourceExhausted && overGRPCLimit(st.Message())
 }

@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // recorder is a Sender that records when each attempt arrived. fail, if set, decides an
@@ -52,6 +54,13 @@ func TestRefusedAsTooLarge(t *testing.T) {
 		"grpc: received message larger than max (5000123 vs. 4194304)")))
 	require.True(t, refusedAsTooLarge(fmt.Errorf("start: %w", serviceerror.NewResourceExhausted(enumspb.RESOURCE_EXHAUSTED_CAUSE_UNSPECIFIED,
 		"grpc: trying to send message larger than max (5000123 vs. 4194304)"))))
+	// What a server says about a request that was compressed on the wire.
+	require.True(t, refusedAsTooLarge(serviceerror.NewResourceExhausted(enumspb.RESOURCE_EXHAUSTED_CAUSE_UNSPECIFIED,
+		"grpc: received message after decompression larger than max (5000123 vs. 4194304)")))
+	// As the SDK returns it from a dev server: a plain gRPC status, not a serviceerror.
+	require.True(t, refusedAsTooLarge(fmt.Errorf("start: %w", status.Error(codes.ResourceExhausted,
+		"grpc: received message after decompression larger than max 4194304"))))
+	require.False(t, refusedAsTooLarge(status.Error(codes.ResourceExhausted, "busy")))
 	// Throttling and quotas are retried.
 	require.False(t, refusedAsTooLarge(serviceerror.NewResourceExhausted(enumspb.RESOURCE_EXHAUSTED_CAUSE_RPS_LIMIT, "namespace rate limit exceeded")))
 	require.False(t, refusedAsTooLarge(serviceerror.NewResourceExhausted(enumspb.RESOURCE_EXHAUSTED_CAUSE_UNSPECIFIED, "busy")))

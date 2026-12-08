@@ -12,12 +12,12 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"log/slog"
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
 	"syscall"
 
 	"github.com/temporalio/nexus-connector-kafka/kafka"
@@ -26,7 +26,7 @@ import (
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/startup"
 	"github.com/temporalio/nexus-connector-kafka/setup"
 	"go.temporal.io/sdk/client"
-	"golang.org/x/sync/errgroup"
+	"go.temporal.io/sdk/converter"
 )
 
 func main() {
@@ -36,9 +36,9 @@ func main() {
 	log.Print("Stopped")
 }
 
-// run streams until interrupted. It returns only after closing its connections, so leaving the
-// groups hands this Inbound Connector's partitions to the others at once, even when it stops on an
-// error.
+// run streams until interrupted. It returns an error only for a problem found at startup. It
+// returns only after closing its connections, so leaving the groups hands this Inbound Connector's
+// partitions to the others at once.
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -66,7 +66,7 @@ func run() error {
 
 	var deadLetters *kafka.Writer
 	if slices.ContainsFunc(cfg.consumers, func(r setup.Consumer) bool { return !r.DeleteDeadLetters }) {
-		if deadLetters, err = kafka.NewDeadLetterWriter(ctx, cfg.kafka, deadLetterTopics(cfg.consumers)); err != nil {
+		if deadLetters, err = kafka.NewWriter(cfg.kafka); err != nil {
 			return err
 		}
 		defer deadLetters.Close()
@@ -74,7 +74,7 @@ func run() error {
 	var readers []*reader
 	for _, consumer := range cfg.consumers {
 		logger := slog.Default().With("topic", consumer.Topic)
-		sender, err := newSender(c, consumer, logger)
+		sender, err := newSender(c, opts.DataConverter, consumer, logger)
 		if err == nil {
 			var r *reader
 			r, err = newReader(cfg, consumer, sender, deadLetters, logger)
@@ -91,67 +91,59 @@ func run() error {
 		log.Printf("Streaming topic %q as group %q to endpoint %q, operation %s/%s",
 			consumer.Topic, consumer.Group, consumer.Endpoint, consumer.Service, consumer.Operation)
 	}
-	return runReaders(ctx, readers)
+	runReaders(ctx, readers)
+	return nil
 }
 
 // newReader joins the consumer's Kafka consumer group and returns a reader for it.
 func newReader(cfg config, consumer setup.Consumer, sender nexussend.Sender, deadLetters *kafka.Writer, logger *slog.Logger) (*reader, error) {
-	member, err := kafka.NewGroupMember(cfg.kafka, consumer.Topic, consumer.Group, consumer.StartFrom)
+	join := func() (*kafka.GroupMember, error) {
+		return kafka.NewGroupMember(cfg.kafka, consumer.Topic, consumer.Group, consumer.StartFrom)
+	}
+	member, err := join()
 	if err != nil {
 		return nil, err
 	}
 	r := &reader{
-		member:            member,
+		join:              join,
 		sender:            sender,
-		identify:          member.Identity,
 		topic:             consumer.Topic,
 		group:             consumer.Group,
 		deadLetterTopic:   consumer.DeadLetterTopic,
 		deleteDeadLetters: consumer.DeleteDeadLetters,
 		logger:            logger,
 		retryDelay:        nexussend.Backoff,
+		rejoinDelay:       rejoinBackoff,
 		statusInterval:    cfg.statusInterval,
-		partitions:        member.Partitions,
 	}
+	r.use(member)
 	if !consumer.DeleteDeadLetters {
 		r.deadLetters = deadLetters
 	}
 	return r, nil
 }
 
-// runReaders runs every reader at once until ctx ends, then returns nil. If one fails, the others
-// stop, and it returns that error. Each reader's member leaves its group before runReaders returns.
-func runReaders(ctx context.Context, readers []*reader) error {
-	g, gctx := errgroup.WithContext(ctx)
+// runReaders runs every reader at once until ctx ends. A reader that fails rejoins its group by
+// itself (runRejoining), so one consumer's failure never stops the others. Each reader's member
+// leaves its group before runReaders returns.
+func runReaders(ctx context.Context, readers []*reader) {
+	var wg sync.WaitGroup
 	for _, r := range readers {
-		g.Go(func() error {
-			defer r.member.Close()
-			if err := r.run(gctx); err != nil {
-				return fmt.Errorf("streaming the topic %q stopped: %w", r.topic, err)
-			}
-			return nil
-		})
+		wg.Go(func() { r.runRejoining(ctx) })
 	}
-	return g.Wait()
+	wg.Wait()
 }
 
 // newSender returns the sender for consumer's operations: it starts each one on consumer's endpoint,
-// retrying until it starts.
-func newSender(c client.Client, consumer setup.Consumer, logger *slog.Logger) (nexussend.Sender, error) {
+// retrying until it starts. dc is the client's data converter, which checkedSender measures inputs
+// with; nil is the default.
+func newSender(c client.Client, dc converter.DataConverter, consumer setup.Consumer, logger *slog.Logger) (nexussend.Sender, error) {
 	nexus, err := nexussend.NewNexus(c, consumer.Endpoint, consumer.Service, consumer.Operation, consumer.OperationTimeout)
 	if err != nil {
 		return nil, err
 	}
-	return nexussend.NewRetrying(nexus, nexussend.Backoff, logger), nil
-}
-
-// deadLetterTopics are the dead-letter topics consumers write to, once each.
-func deadLetterTopics(consumers []setup.Consumer) []string {
-	var topics []string
-	for _, r := range consumers {
-		if !r.DeleteDeadLetters && !slices.Contains(topics, r.DeadLetterTopic) {
-			topics = append(topics, r.DeadLetterTopic)
-		}
+	if dc == nil {
+		dc = converter.GetDefaultDataConverter()
 	}
-	return topics
+	return nexussend.NewRetrying(checkedSender{next: nexus, dc: dc}, nexussend.Backoff, logger), nil
 }

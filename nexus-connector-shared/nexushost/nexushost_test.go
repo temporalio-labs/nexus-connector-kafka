@@ -104,3 +104,21 @@ func TestReport_TaskQueueConnectorThenTemporal(t *testing.T) {
 	require.Contains(t, r, "Paint things blue.")
 	require.Less(t, strings.Index(r, TaskQueueEnvVar), strings.Index(r, "TEST_COLOR"))
 }
+
+// A task queue or namespace of only whitespace, or a TLS switch envconfig would ignore, stops the
+// program at startup, naming the variable.
+func TestRun_RefusesBlankAndUnreadableValues(t *testing.T) {
+	env := settings.Map{TaskQueueEnvVar: "  ", "TEST_COLOR": "blue", "TEMPORAL_NAMESPACE": " ",
+		"TEMPORAL_CONFIG_FILE": t.TempDir() + "/none.toml"}
+	s := startup.New(ProgramName, env)
+	s.Dial = func(client.Options) (client.Client, error) { return nil, errors.New("no server") }
+	err := run(context.Background(), &fakeConnector{}, env, s)
+	require.ErrorContains(t, err, TaskQueueEnvVar+` is only whitespace, "  "`)
+	require.ErrorContains(t, err, "TEMPORAL_NAMESPACE, or namespace in the Temporal profile file) is only whitespace")
+
+	env["TEMPORAL_NAMESPACE"], env["TEMPORAL_TLS"] = "ns", "maybe"
+	s = startup.New(ProgramName, env)
+	s.Dial = func(client.Options) (client.Client, error) { return nil, errors.New("no server") }
+	err = run(context.Background(), &fakeConnector{}, env, s)
+	require.ErrorContains(t, err, `TEMPORAL_TLS must be true, false, 1 or 0, not "maybe"`)
+}

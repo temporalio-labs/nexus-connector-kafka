@@ -93,7 +93,7 @@ func startE2E(t *testing.T, rcv *receiver) e2e {
 }
 
 // The Inbound Connector delivers the messages to a service in another namespace, through the
-// endpoint, one operation per message, each with the ID kafka-<source>-<partition>-<offset>.
+// endpoint, one operation per message, each with the ID kafka-<source>-<partition>-<offset>-<timestamp>.
 func TestEndToEnd_InboundDeliversIntoAnotherNamespace(t *testing.T) {
 	env := startE2E(t, &receiver{})
 	produce(t, env.kafkaCfg, 0, "m0", "m1")
@@ -162,6 +162,15 @@ func TestEndToEnd_ServerRefusalIsUndeliverable(t *testing.T) {
 	require.ErrorIs(t, err, nexussend.ErrTooLarge, "%v", err)
 }
 
+// An input over gRPC's 4 MiB limit is refused before the server's own size check, as "message after
+// decompression larger than max". The sender reports it as too large, rather than retrying forever.
+func TestEndToEnd_OverGRPCLimitIsUndeliverable(t *testing.T) {
+	env := startE2E(t, &receiver{})
+	op := nexussend.Operation{ID: "kafka-too-large-for-grpc", Input: kafkaapi.ReceiveInput{Value: strings.Repeat("x", 5<<20)}}
+	err := env.starter.Send(context.Background(), op)
+	require.ErrorIs(t, err, nexussend.ErrTooLarge, "%v", err)
+}
+
 // With encryption, what the Inbound Connector sends is stored in Temporal only encrypted, and a
 // receiver with the same key reads the messages.
 func TestEndToEnd_EncryptedDelivery(t *testing.T) {
@@ -217,10 +226,10 @@ func TestEndToEnd_TwoConsumersTwoEndpoints(t *testing.T) {
 		newConsumerReader(t, env.kafkaCfg, testenv.OrdersTopic, "orders-group", ordersStarter),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- runReaders(ctx, readers) }()
+	done := make(chan struct{})
+	go func() { runReaders(ctx, readers); close(done) }()
 	env.receiver.waitFor(t, 2)
 	require.ElementsMatch(t, []string{"customer0", "order0"}, env.receiver.values())
 	cancel()
-	require.NoError(t, <-done)
+	<-done
 }

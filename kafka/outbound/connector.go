@@ -14,6 +14,7 @@ package outbound
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/connector"
@@ -40,28 +41,34 @@ func (Connector) New(vals *settings.Values, _ settings.Env) (connector.Instance,
 	if err != nil {
 		return nil, err
 	}
-	return newInstance(cfg, setup.KafkaTopics.From(vals))
+	return newInstance(cfg, setup.KafkaTopics.From(vals), slog.Default())
 }
 
 // instance is the configured Outbound Connector.
 type instance struct {
-	cfg    kafka.Config
-	topics []string // KAFKA_TOPICS: the topics callers may write to
-	writer *kafka.Writer
+	cfg        kafka.Config
+	topics     []string // KAFKA_TOPICS: the topics callers may write to
+	writer     *kafka.Writer
+	report     *failureReport
+	stopReport context.CancelFunc
 }
 
-// newInstance opens a writer for cfg that writes to topics.
-func newInstance(cfg kafka.Config, topics []string) (*instance, error) {
+// newInstance opens a writer for cfg that writes to topics, and starts the report of failed
+// writes, which logs to logger. Close stops both.
+func newInstance(cfg kafka.Config, topics []string, logger *slog.Logger) (*instance, error) {
 	writer, err := kafka.NewWriter(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &instance{cfg: cfg, topics: topics, writer: writer}, nil
+	report := newFailureReport(logger)
+	ctx, stop := context.WithCancel(context.Background())
+	go report.run(ctx)
+	return &instance{cfg: cfg, topics: topics, writer: writer, report: report, stopReport: stop}, nil
 }
 
 // Register registers the KafkaService Nexus service on r.
 func (i *instance) Register(r worker.Registry) {
-	r.RegisterNexusService(newService(newTopicWriter(i.writer, i.topics)))
+	r.RegisterNexusService(newService(newTopicWriter(i.writer, i.topics), i.report))
 }
 
 // Wait returns once Kafka can be reached and every topic in KAFKA_TOPICS exists, retrying until
@@ -70,8 +77,9 @@ func (i *instance) Wait(ctx context.Context) error {
 	return kafka.ConnectAtStartup(ctx, i.cfg, i.topics)
 }
 
-// Close closes the Kafka writer.
+// Close stops the report of failed writes and closes the Kafka writer.
 func (i *instance) Close() error {
+	i.stopReport()
 	i.writer.Close()
 	return nil
 }

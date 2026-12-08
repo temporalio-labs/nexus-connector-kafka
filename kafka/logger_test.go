@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 // syncBuffer is a bytes.Buffer safe to write from franz-go's goroutines.
@@ -92,4 +94,39 @@ func TestGroupMember_LostPartitionsAreAWarning(t *testing.T) {
 	out := buf.String()
 	require.Contains(t, out, `level=INFO msg="The consumer group took partitions`)
 	require.Contains(t, out, `level=WARN msg="This Inbound Connector lost partitions`)
+}
+
+// The member's first commit, of the starts it chose, succeeds; franz-go's "were we kicked from the
+// group?" warning about it was misleading on every first start, so it isn't logged.
+func TestGroupMember_FirstStartDoesNotWarnOfBeingKicked(t *testing.T) {
+	buf := captureLog(t)
+	cfg := newCluster(t)
+	produce(t, cfg, 0, "one")
+	m := newMember(t, cfg, "g")
+	require.NoError(t, m.Commit(context.Background(), next(t, m)))
+	require.Contains(t, buf.String(), "The consumer group gave this Inbound Connector partitions")
+	require.NotContains(t, buf.String(), "kicked")
+}
+
+// A committed offset no longer in the log, here past the end as when the topic was created again,
+// is a warning saying where the member starts instead and, from newest, about how many messages
+// that skips.
+func TestGroupMember_CommittedOffsetGoneIsAWarning(t *testing.T) {
+	buf := captureLog(t)
+	cfg := newCluster(t)
+	produce(t, cfg, 0, "a", "b")
+	cl, err := kgo.NewClient(cfg.clientOpts()...)
+	require.NoError(t, err)
+	var offsets kadm.Offsets
+	offsets.AddOffset(testTopic, 0, 100, -1)
+	resp, err := kadm.NewClient(cl).CommitOffsets(context.Background(), "g", offsets)
+	cl.Close()
+	require.NoError(t, err)
+	require.NoError(t, resp.Error())
+
+	m := newMemberFrom(t, cfg, "g", StartFromNewest)
+	join(t, m)
+	require.Regexp(t, `level=WARN msg="The consumer group's committed offset is no longer in the partition.*" `+
+		`topic=events partition=0 committed=100 oldest=0 end=2 startFrom=newest startingAt=2 skippingAbout=2`, buf.String())
+	require.Equal(t, 1, strings.Count(buf.String(), "committed offset is no longer"), "only partition 0's is gone")
 }

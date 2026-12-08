@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
@@ -16,6 +18,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	commonpb "go.temporal.io/api/common/v1"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 )
 
@@ -60,16 +64,14 @@ func TestWrite_DedupeID(t *testing.T) {
 	require.Equal(t, map[string]string{"a": "kafka-write-req-1", "b": "kafka-write-req-1", "c": "kafka-write-req-2"}, dedupe)
 }
 
-// refusingFirst is a Kafka that refuses its first n writes with UNKNOWN_SERVER_ERROR, which kgo
-// marks final but writeOnce tries again, and a topicWriter for it.
-func refusingFirst(t *testing.T, n int32) (*topicWriter, kafka.Config, *atomic.Int32) {
+// refusing is a Kafka that refuses every write with kafkaErr, and a topicWriter for it.
+func refusing(t *testing.T, kafkaErr *kerr.Error) (*topicWriter, kafka.Config, func() int) {
 	t.Helper()
-	var refused atomic.Int32
-	cfg, _ := testenv.Refusing(t, func(int32) bool { return refused.Add(1) <= n }, kerr.UnknownServerError)
+	cfg, refused := testenv.Refusing(t, func(int32) bool { return true }, kafkaErr)
 	writer, err := kafka.NewWriter(cfg)
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
-	return newTopicWriter(writer, []string{testenv.Topic}), cfg, &refused
+	return newTopicWriter(writer, []string{testenv.Topic}), cfg, refused
 }
 
 // requireWritten checks the topic holds exactly the given values, each once.
@@ -89,40 +91,33 @@ func requireWritten(t *testing.T, cfg kafka.Config, want ...string) {
 	require.Equal(t, int64(len(want)), total, "no message written twice")
 }
 
-// A failure a moment later can get past is tried again at once, and the message is written once.
-func TestWriteOnce_RetriesAtOnce(t *testing.T) {
-	w, cfg, refused := refusingFirst(t, 1)
-	took, err := writeValue(t, w, "req", "m", 8*time.Second)
-	require.NoError(t, err)
-	require.Less(t, took, 2*time.Second, "the second try is at once")
-	require.Equal(t, int32(2), refused.Load(), "two tries")
-	requireWritten(t, cfg, "m")
-}
-
-// If the second try fails too, the third waits until halfway to the deadline.
-func TestWriteOnce_ThirdTryAtHalfway(t *testing.T) {
-	w, cfg, refused := refusingFirst(t, 2)
-	took, err := writeValue(t, w, "req", "m", 4*time.Second)
-	require.NoError(t, err)
-	require.InDelta(t, 2*time.Second, took, float64(500*time.Millisecond), "halfway to the 4s deadline")
-	require.Equal(t, int32(3), refused.Load(), "three tries")
-	requireWritten(t, cfg, "m")
-}
-
-// After three tries the failure is final, with Kafka's error, and nothing was written.
-func TestWriteOnce_FinalAfterThreeTries(t *testing.T) {
-	w, cfg, refused := refusingFirst(t, 1000)
-	took, err := writeValue(t, w, "req", "m", 4*time.Second)
-	require.ErrorIs(t, err, kafka.ErrRejected)
+// UNKNOWN_SERVER_ERROR, which kgo marks final but a later attempt can get past, is sent once, not
+// tried again within the attempt, and is a retryable UNAVAILABLE handler error naming it, so the
+// caller's server retries with its backoff.
+func TestWrite_UnknownServerErrorIsRetryable(t *testing.T) {
+	w, cfg, refused := refusing(t, kerr.UnknownServerError)
+	_, err := writeValue(t, w, "req", "m", 8*time.Second)
 	require.ErrorIs(t, err, kerr.UnknownServerError)
-	require.Equal(t, int32(3), refused.Load(), "three tries")
-	require.Less(t, took, 3*time.Second)
+	require.Equal(t, 1, refused(), "one try per attempt")
 	requireWritten(t, cfg)
 
-	var he *nexus.HandlerError
-	require.ErrorAs(t, handlerError(testTopic, err), &he)
-	require.False(t, he.Retryable())
-	requireWriteError(t, he, true, kafkaapi.WriteError{Topic: testTopic, KafkaError: "UNKNOWN_SERVER_ERROR"})
+	he := handlerError(testTopic, err)
+	require.Equal(t, nexus.HandlerErrorTypeUnavailable, he.Type)
+	require.True(t, he.Retryable())
+	requireWriteError(t, he, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "UNKNOWN_SERVER_ERROR"})
+}
+
+// A retriable error Kafka keeps giving, NOT_ENOUGH_REPLICAS, is named to the caller, in the
+// message and the WriteError, before the attempt's deadline, rather than "context deadline
+// exceeded" with no Kafka error.
+func TestWrite_PersistentRetriableErrorIsNamed(t *testing.T) {
+	w, _, _ := refusing(t, kerr.NotEnoughReplicas)
+	took, err := writeValue(t, w, "req", "m", 9*time.Second)
+	require.Less(t, took, 9*time.Second)
+	he := handlerError(testTopic, err)
+	require.True(t, he.Retryable())
+	require.Contains(t, he.Message, "NOT_ENOUGH_REPLICAS")
+	requireWriteError(t, he, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "NOT_ENOUGH_REPLICAS"})
 }
 
 // testTopic is the topic the handler error tests name.
@@ -190,4 +185,150 @@ func TestWrite_TopicNotAllowed(t *testing.T) {
 	require.NotContains(t, he.Message, "orders")
 	require.NotContains(t, he.Message, "billing")
 	requireWriteError(t, he, true, kafkaapi.WriteError{Topic: "payroll"})
+}
+
+// Input that isn't a valid WriteInput is a BAD_REQUEST that says what was wrong, with a WriteError
+// naming the topic if it was read, instead of the SDK's bare "cannot deserialize operation input".
+func TestDecodeInput(t *testing.T) {
+	for _, tc := range []struct {
+		name, json, topic string
+		want              []string
+	}{
+		{"no topic", `{"value":"YQ=="}`, "", []string{"topic: required"}},
+		{"empty topic", `{"topic":"","value":"YQ=="}`, "", []string{"topic: must have length >= 1"}},
+		{"no value", `{"topic":"orders"}`, "orders", []string{"value: required"}},
+		{"value not base64", `{"topic":"orders","value":"not base64!"}`, "orders", []string{"value: must be base64-encoded"}},
+		{"unknown field", `{"topic":"orders","value":"YQ==","key":"k"}`, "orders", []string{"key: unknown field"}},
+		{"two problems", `{"value":1}`, "", []string{"topic: required", "value: expected string"}},
+		{"not JSON", `{"topic":`, "", []string{"not a JSON object"}},
+		{"not an object", `["orders"]`, "", []string{"not a JSON object"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, err := decodeInput(rawJSON(tc.json))
+			require.Error(t, err)
+			require.Equal(t, tc.topic, in.Topic)
+			he := handlerError(in.Topic, err)
+			require.Equal(t, nexus.HandlerErrorTypeBadRequest, he.Type)
+			require.False(t, he.Retryable())
+			for _, w := range tc.want {
+				require.Contains(t, he.Message, w)
+			}
+			requireWriteError(t, he, true, kafkaapi.WriteError{Topic: tc.topic})
+		})
+	}
+
+	// A huge value that isn't base64 isn't quoted whole in the error.
+	_, err := decodeInput(rawJSON(`{"topic":"orders","value":"` + strings.Repeat("!", 1<<20) + `"}`))
+	require.Less(t, len(err.Error()), 1000)
+
+	payload, err := converter.GetDefaultDataConverter().ToPayload(kafkaapi.WriteInput{Topic: "orders", Value: []byte("a")})
+	require.NoError(t, err)
+	in, err := decodeInput(converter.NewRawValue(payload))
+	require.NoError(t, err)
+	require.Equal(t, kafkaapi.WriteInput{Topic: "orders", Value: []byte("a")}, in)
+}
+
+// rawJSON is s as a JSON payload, as the operation receives it, without checking it is JSON.
+func rawJSON(s string) converter.RawValue {
+	return converter.NewRawValue(&commonpb.Payload{
+		Metadata: map[string][]byte{converter.MetadataEncoding: []byte(converter.MetadataEncodingJSON)},
+		Data:     []byte(s),
+	})
+}
+
+// A write that failed for good is logged at once, at ERROR. Retryable failures are summarized per
+// topic at most once a minute: the first at once, the rest counted until the minute has passed,
+// with the last error, and nothing once writes stop failing.
+func TestFailureReport(t *testing.T) {
+	var buf strings.Builder
+	report := newFailureReport(slog.New(slog.NewTextHandler(&buf, nil)))
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := t0
+	report.now = func() time.Time { return now }
+	lines := func() []string {
+		out := strings.Split(strings.TrimSpace(buf.String()), "\n")
+		buf.Reset()
+		if out[0] == "" {
+			return nil
+		}
+		return out
+	}
+	retryable := func(kafkaErr error) {
+		err := fmt.Errorf("write: %w", kafkaErr)
+		report.failed(testTopic, err, handlerError(testTopic, err))
+	}
+
+	retryable(kerr.NotEnoughReplicas)
+	got := lines()
+	require.Len(t, got, 1, "the first failure is logged at once")
+	require.Contains(t, got[0], `level=WARN msg="1 write to topic \"orders\" failed in the last minute; last error: write: NOT_ENOUGH_REPLICAS`)
+	require.Contains(t, got[0], "Nexus circuit breaker")
+	require.Contains(t, got[0], "topic=orders failed=1 kafkaError=NOT_ENOUGH_REPLICAS retryable=true")
+
+	for i := range 13 {
+		now = t0.Add(time.Duration(i+1) * 4 * time.Second)
+		retryable(kerr.NotEnoughReplicas)
+	}
+	now = t0.Add(50 * time.Second)
+	retryable(kerr.UnknownServerError)
+	now = t0.Add(59 * time.Second)
+	report.flush(false)
+	require.Empty(t, lines(), "within the minute, nothing more")
+
+	// A write refused for good is logged at once, and not counted.
+	rejected := fmt.Errorf("%w: %w", kafka.ErrRejected, kerr.MessageTooLarge)
+	report.failed(testTopic, rejected, handlerError(testTopic, rejected))
+	got = lines()
+	require.Len(t, got, 1)
+	require.Contains(t, got[0], `level=ERROR msg="Write failed for good; it won't be retried" topic=orders kafkaError=MESSAGE_TOO_LARGE retryable=false handlerError=INTERNAL`)
+
+	// Another topic has its own minute.
+	other := fmt.Errorf("write: %w", kerr.NotEnoughReplicas)
+	report.failed("billing", other, handlerError("billing", other))
+	require.Len(t, lines(), 1)
+
+	now = t0.Add(time.Minute)
+	report.flush(false)
+	got = lines()
+	require.Len(t, got, 1)
+	require.Contains(t, got[0], `msg="14 writes to topic \"orders\" failed in the last minute; last error: write: UNKNOWN_SERVER_ERROR`)
+	require.Contains(t, got[0], "topic=orders failed=14 kafkaError=UNKNOWN_SERVER_ERROR retryable=true")
+
+	now = t0.Add(10 * time.Minute)
+	report.flush(false)
+	require.Empty(t, lines(), "no failures, nothing logged")
+}
+
+// When the report stops, at shutdown, it logs the failures it still held back, though their minute
+// hasn't passed.
+func TestFailureReport_FlushesAtStop(t *testing.T) {
+	var buf lockedBuffer
+	report := newFailureReport(slog.New(slog.NewTextHandler(&buf, nil)))
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	report.now = func() time.Time { return t0 }
+	err := fmt.Errorf("write: %w", kerr.NotEnoughReplicas)
+	for range 3 {
+		report.failed(testTopic, err, handlerError(testTopic, err))
+	}
+	require.Equal(t, 1, strings.Count(buf.String(), "level=WARN"), "the first at once, two held back")
+
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		report.run(ctx)
+		close(done)
+	}()
+	stop()
+	<-done
+	require.Equal(t, 2, strings.Count(buf.String(), "level=WARN"), buf.String())
+	require.Contains(t, buf.String(), `2 writes to topic \"orders\" failed in the last minute`)
+}
+
+// A reason over maxReasonLen bytes is cut at the start of a character, never inside one.
+func TestTruncate(t *testing.T) {
+	s := strings.Repeat("a", maxReasonLen-1) + strings.Repeat("é", 10) // é is 2 bytes: one spans maxReasonLen
+	got := truncate(s)
+	require.True(t, utf8.ValidString(got), "%q", got)
+	require.Equal(t, strings.Repeat("a", maxReasonLen-1)+"...", got)
+	require.Equal(t, "short", truncate("short"))
 }

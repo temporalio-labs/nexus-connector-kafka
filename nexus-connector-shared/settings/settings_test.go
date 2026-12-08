@@ -71,14 +71,14 @@ func TestLoad_ReportsEveryProblem(t *testing.T) {
 	require.EqualError(t, err, "COUNT must be a number; got \"x\"\nKEY_A needs KEY_A_HOSTS")
 }
 
-// Rules run once every variable is valid on its own.
+// Rules run even when a variable is invalid, so an invalid variable doesn't hide a rule's problem.
 func TestLoad_Rules(t *testing.T) {
 	p, _, _ := testProgram()
 	_, err := p.Load(Map{"COUNT": "7"})
 	require.EqualError(t, err, "COUNT can't be 7 with the others")
 
 	_, err = p.Load(Map{"COUNT": "7", "KEY_A": "s"})
-	require.EqualError(t, err, "KEY_A needs KEY_A_HOSTS", "a rule doesn't run on invalid values")
+	require.EqualError(t, err, "KEY_A needs KEY_A_HOSTS\nCOUNT can't be 7 with the others", "every problem at once")
 }
 
 func TestTyped_Get(t *testing.T) {

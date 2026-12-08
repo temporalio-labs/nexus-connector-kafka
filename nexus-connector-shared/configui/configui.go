@@ -119,6 +119,10 @@ func NewServer(title string, env settings.Env, programs []Program) http.Handler 
 // page on another site can't send here without the browser asking first.
 func localOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// No other site may show the page in a frame, where it could trick the user into clicking
+		// Test.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			host = r.Host

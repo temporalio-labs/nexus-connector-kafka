@@ -1,8 +1,11 @@
 package outbound
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +35,13 @@ func writeWithin(ctx workflow.Context, endpoint string, in kafkaapi.WriteInput, 
 	return c.ExecuteOperation(ctx, kafkaapi.KafkaService.Write, in, workflow.NexusOperationOptions{ScheduleToCloseTimeout: timeout}).Get(ctx, nil)
 }
 
+// writeRawWithin calls write through endpoint once with input, which needn't be a valid
+// WriteInput, as a caller without the generated types could.
+func writeRawWithin(ctx workflow.Context, endpoint string, input map[string]any, timeout time.Duration) error {
+	c := workflow.NewNexusClient(endpoint, kafkaapi.KafkaService.ServiceName)
+	return c.ExecuteOperation(ctx, kafkaapi.KafkaService.Write.Name(), input, workflow.NexusOperationOptions{ScheduleToCloseTimeout: timeout}).Get(ctx, nil)
+}
+
 type harness struct {
 	kafkaCfg  kafka.Config // with the customers and orders topics
 	connector client.Client
@@ -48,6 +58,7 @@ func newHarness(t *testing.T) harness {
 		Plugins: []worker.Plugin{kafkacaller.Plugin(nexuscaller.Endpoint)},
 	})
 	caller.RegisterWorkflow(writeWithin)
+	caller.RegisterWorkflow(writeRawWithin)
 	caller.RegisterWorkflow(nexuscaller.WriterWorkflow)
 	caller.RegisterWorkflow(nexuscaller.DirectWriterWorkflow)
 	require.NoError(t, caller.Start())
@@ -72,14 +83,14 @@ func start(t *testing.T) harness {
 func (h harness) serve(t *testing.T, endpoint, taskQueue string, cfg kafka.Config) {
 	t.Helper()
 	testenv.Endpoint(t, h.connector, endpoint, testenv.ConnectorNamespace, taskQueue)
-	runWorker(t, h.connector, taskQueue, cfg, testenv.Topic, testenv.OrdersTopic)
+	runWorker(t, h.connector, taskQueue, cfg, slog.Default(), testenv.Topic, testenv.OrdersTopic)
 }
 
 // runWorker runs a worker on taskQueue with c, serving an Outbound Connector for cfg that allows
 // topics, registered as nexushost registers it.
-func runWorker(t *testing.T, c client.Client, taskQueue string, cfg kafka.Config, topics ...string) {
+func runWorker(t *testing.T, c client.Client, taskQueue string, cfg kafka.Config, logger *slog.Logger, topics ...string) {
 	t.Helper()
-	inst, err := newInstance(cfg, topics)
+	inst, err := newInstance(cfg, topics, logger)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = inst.Close() })
 	w := worker.New(c, taskQueue, worker.Options{})
@@ -227,12 +238,78 @@ func TestEndToEnd_RetriedUntilCallerTimeout(t *testing.T) {
 		ops := desc.GetPendingNexusOperations()
 		require.Len(c, ops, 1)
 		require.GreaterOrEqual(c, ops[0].GetAttempt(), int32(2), "retried")
-		require.Contains(c, ops[0].GetLastAttemptFailure().GetMessage(), "Kafka didn't acknowledge the write in time")
+		// kgo names the dial error if it gives up first (writerRecordRetries); once its backoff
+		// between dials has grown, the deadline comes first.
+		msg := ops[0].GetLastAttemptFailure().GetMessage()
+		require.True(c, strings.Contains(msg, "connection refused") || strings.Contains(msg, "Kafka didn't acknowledge the write in time"), msg)
 	}, 20*time.Second, 200*time.Millisecond)
 
 	err = run.Get(context.Background(), nil)
 	var timeoutErr *temporal.TimeoutError
 	require.ErrorAs(t, err, &timeoutErr, err.Error())
+}
+
+// A retriable error Kafka keeps giving, NOT_ENOUGH_REPLICAS, is named in each attempt's failure,
+// which the caller sees on its pending Nexus operation while its server retries.
+func TestEndToEnd_RetriableKafkaErrorIsNamed(t *testing.T) {
+	h := newHarness(t)
+	cfg, _ := testenv.Refusing(t, func(int32) bool { return true }, kerr.NotEnoughReplicas)
+	// The Outbound Connector's report of failed writes logs to logs.
+	var logs lockedBuffer
+	testenv.Endpoint(t, h.connector, nexuscaller.Endpoint, testenv.ConnectorNamespace, testTaskQueue)
+	runWorker(t, h.connector, testTaskQueue, cfg, slog.New(slog.NewTextHandler(&logs, nil)), testenv.Topic)
+
+	in := kafkaapi.WriteInput{Topic: testenv.Topic, Value: []byte("m")}
+	run, err := h.test.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{TaskQueue: nexuscaller.TaskQueue},
+		writeWithin, nexuscaller.Endpoint, in, time.Minute)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = h.test.TerminateWorkflow(context.Background(), run.GetID(), run.GetRunID(), "test done") })
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		desc, err := h.test.DescribeWorkflowExecution(context.Background(), run.GetID(), run.GetRunID())
+		require.NoError(c, err)
+		ops := desc.GetPendingNexusOperations()
+		require.Len(c, ops, 1)
+		failure := ops[0].GetLastAttemptFailure()
+		require.Contains(c, failure.GetMessage(), "NOT_ENOUGH_REPLICAS")
+		require.Contains(c, failure.GetCause().GetApplicationFailureInfo().GetDetails().String(), `\"kafkaError\":\"NOT_ENOUGH_REPLICAS\"`)
+		require.GreaterOrEqual(c, ops[0].GetAttempt(), int32(3), "retried")
+	}, 20*time.Second, 200*time.Millisecond)
+
+	// Several attempts failed, but within a minute the log has one summary of them.
+	require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
+	require.Contains(t, logs.String(), `1 write to topic \"customers\" failed in the last minute; last error: NOT_ENOUGH_REPLICAS`)
+	require.Contains(t, logs.String(), "topic=customers failed=1 kafkaError=NOT_ENOUGH_REPLICAS retryable=true")
+}
+
+// lockedBuffer is a bytes.Buffer safe for a logger and a test to share.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Input that isn't a valid WriteInput fails at once with a BAD_REQUEST handler error saying what
+// was wrong, with a WriteError detail, and writes nothing.
+func TestEndToEnd_BadInput(t *testing.T) {
+	h := start(t)
+	input := map[string]any{"topic": testenv.Topic, "value": "not base64!"}
+	run, err := h.test.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{TaskQueue: nexuscaller.TaskQueue},
+		writeRawWithin, nexuscaller.Endpoint, input, time.Minute)
+	require.NoError(t, err)
+	err = run.Get(context.Background(), nil)
+	requireFinalWriteError(t, err, nexus.HandlerErrorTypeBadRequest, kafkaapi.WriteError{Topic: testenv.Topic})
+	require.Contains(t, err.Error(), "value: must be base64-encoded")
 }
 
 // One Outbound Connector allows two topics behind one endpoint, and each write lands in the topic
@@ -287,7 +364,7 @@ func TestEndToEnd_EncryptedWrite(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(encryptedConnector.Close)
 	testenv.Endpoint(t, connector, endpoint, testenv.ConnectorNamespace, taskQueue)
-	runWorker(t, encryptedConnector, taskQueue, kafkaCfg, testenv.Topic)
+	runWorker(t, encryptedConnector, taskQueue, kafkaCfg, slog.Default(), testenv.Topic)
 
 	// The caller, encrypting with the same key, writing with the calling plugin: the plugin
 	// leaves the worker's codec as it is.

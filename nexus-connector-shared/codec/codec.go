@@ -54,7 +54,7 @@ const (
 // never locked.
 var PayloadCodecs []converter.PayloadCodec
 
-// requestTimeout bounds each call to the remote codec server.
+// requestTimeout bounds each call to the remote codec server, retries included.
 const requestTimeout = 10 * time.Second
 
 // Setup is the codec configuration found in env and the profile file.
@@ -127,7 +127,7 @@ func Apply(env settings.Env, opts *client.Options) (Setup, error) {
 	codecs := append([]converter.PayloadCodec(nil), PayloadCodecs...)
 	if s.Endpoint != "" {
 		namespace, auth := opts.Namespace, s.Auth
-		codecs = append(codecs, converter.NewRemotePayloadCodec(converter.RemotePayloadCodecOptions{
+		remote := converter.NewRemotePayloadCodec(converter.RemotePayloadCodecOptions{
 			Endpoint: strings.TrimSuffix(s.Endpoint, "/"),
 			ModifyRequest: func(req *http.Request) error {
 				req.Header.Set("X-Namespace", namespace)
@@ -136,8 +136,12 @@ func Apply(env settings.Env, opts *client.Options) (Setup, error) {
 				}
 				return nil
 			},
-			Client: http.Client{Timeout: requestTimeout},
-		}))
+			Client: http.Client{
+				Timeout:   requestTimeout,
+				Transport: retryTransport{next: http.DefaultTransport, endpoint: s.Endpoint},
+			},
+		})
+		codecs = append(codecs, remoteCodec{codec: remote, endpoint: s.Endpoint})
 	}
 	parent := opts.DataConverter
 	if parent == nil {
@@ -149,10 +153,11 @@ func Apply(env settings.Env, opts *client.Options) (Setup, error) {
 	// Temporal unencoded; EncodeCommonAttributes also moves each error's message and stack trace into
 	// an encoded payload, leaving "Encoded failure" in their place. The error's type and whether it
 	// is retryable stay readable. See docs/encryption.md.
+	// failureConverter keeps a codec that fails from making the SDK panic (see failure.go).
 	if opts.FailureConverter == nil {
-		opts.FailureConverter = temporal.NewDefaultFailureConverter(temporal.DefaultFailureConverterOptions{
+		opts.FailureConverter = failureConverter{temporal.NewDefaultFailureConverter(temporal.DefaultFailureConverterOptions{
 			DataConverter: opts.DataConverter, EncodeCommonAttributes: true,
-		})
+		})}
 	}
 	return s, nil
 }

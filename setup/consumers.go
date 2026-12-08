@@ -101,8 +101,11 @@ var ConsumerFields = []ConsumerField{
 	},
 	{
 		Name: "startFrom", Default: "`oldest`",
-		Help: "Where a consumer group with no committed offset starts reading a partition: `oldest`, every message " +
-			"still in the topic, or `newest`, only messages written from then on. See " +
+		Help: "Where a partition starts when the consumer group has no committed offset for it, or its committed offset is no " +
+			"longer in the partition (retention removed it, or the topic was created again; a warning says so): `oldest`, every message " +
+			"still in the topic, or `newest`, only messages written from then on. `newest` is for the group's first start: once the " +
+			"group has a committed offset on any partition of the topic, a partition with none (one added since) starts at `oldest`, " +
+			"so nothing written to it is skipped. See " +
 			"[How it works](how-it-works.md#where-reading-starts).",
 		set: func(r *Consumer, raw json.RawMessage) error {
 			v, err := str(raw)
@@ -140,7 +143,7 @@ var ConsumerFields = []ConsumerField{
 	},
 	{
 		Name: "operationTimeout", Default: "`\"24h\"`",
-		Help: "How long each operation may take, such as `\"30m\"` or `\"24h\"`. More than 0.",
+		Help: "How long each operation may take, such as `\"30m\"` or `\"24h\"`. At least `\"1s\"`.",
 		set:  duration(func(r *Consumer, d time.Duration) { r.OperationTimeout = d }, 24*time.Hour),
 	},
 }
@@ -201,7 +204,7 @@ func ParseConsumers(data []byte) ([]Consumer, error) {
 	if top == nil {
 		return nil, errors.New("the consumers must be a JSON object with defaults and consumers")
 	}
-	var errs []error
+	errs := duplicateKeys(data)
 	for _, k := range slices.Sorted(maps.Keys(top)) {
 		switch {
 		case k == "routes":
@@ -214,8 +217,9 @@ func ParseConsumers(data []byte) ([]Consumer, error) {
 
 	base := builtIn()
 	base.Origin = map[string]Origin{}
+	defaultsInvalid := map[string]bool{}
 	if raw, ok := top["defaults"]; ok {
-		errs = append(errs, applyDefaults(&base, raw)...)
+		errs = append(errs, applyDefaults(&base, raw, defaultsInvalid)...)
 	}
 
 	var raws []json.RawMessage
@@ -228,22 +232,24 @@ func ParseConsumers(data []byte) ([]Consumer, error) {
 		errs = append(errs, errors.New("consumers is empty: list at least one consumer, with its topic and endpoint"))
 	}
 	consumers := make([]Consumer, len(raws))
+	invalid := make([]map[string]bool, len(raws))
 	for i, raw := range raws {
+		invalid[i] = maps.Clone(defaultsInvalid)
 		var consumerErrs []error
-		consumers[i], consumerErrs = parseConsumer(i, base, raw)
+		consumers[i], consumerErrs = parseConsumer(i, base, raw, invalid[i])
 		errs = append(errs, consumerErrs...)
 	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	if err := consumerRules(consumers); err != nil {
+	// The rules run even when a field is invalid, so one run reports every problem; they skip what
+	// is about an invalid field, which is reported already.
+	if err := errors.Join(append(errs, consumerRules(consumers, invalid))...); err != nil {
 		return nil, err
 	}
 	return consumers, nil
 }
 
-// applyDefaults sets the fields in raw, the defaults section, on base.
-func applyDefaults(base *Consumer, raw json.RawMessage) []error {
+// applyDefaults sets the fields in raw, the defaults section, on base, and adds each field that
+// didn't parse to invalid.
+func applyDefaults(base *Consumer, raw json.RawMessage, invalid map[string]bool) []error {
 	var errs []error
 	var defaults map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &defaults); err != nil || defaults == nil {
@@ -256,11 +262,13 @@ func applyDefaults(base *Consumer, raw json.RawMessage) []error {
 			errs = append(errs, fmt.Errorf("defaults: unknown key %q", k))
 		case f.ConsumerOnly:
 			errs = append(errs, fmt.Errorf("defaults: unknown key %q: set it on each consumer", k))
+			invalid[k] = true // reported once here, not again on each consumer that doesn't set it
 		case isEmpty(defaults[k]):
 			// "" or null is the same as leaving the field out
 		default:
 			if err := f.set(base, defaults[k]); err != nil {
 				errs = append(errs, fmt.Errorf("defaults.%s %w", k, err))
+				invalid[k] = true
 				continue
 			}
 			base.Origin[k] = FromDefaults
@@ -269,8 +277,9 @@ func applyDefaults(base *Consumer, raw json.RawMessage) []error {
 	return errs
 }
 
-// parseConsumer is consumer i, raw, over base.
-func parseConsumer(i int, base Consumer, raw json.RawMessage) (Consumer, []error) {
+// parseConsumer is consumer i, raw, over base. It adds each field that didn't parse to invalid, and
+// removes each the consumer sets validly over an invalid default.
+func parseConsumer(i int, base Consumer, raw json.RawMessage, invalid map[string]bool) (Consumer, []error) {
 	r := base
 	r.Origin = maps.Clone(base.Origin)
 	var obj map[string]json.RawMessage
@@ -289,8 +298,10 @@ func parseConsumer(i int, base Consumer, raw json.RawMessage) (Consumer, []error
 		}
 		if err := f.set(&r, obj[k]); err != nil {
 			fieldErrs = append(fieldErrs, fmt.Errorf("%s %w", k, err))
+			invalid[k] = true
 			continue // a field that didn't parse isn't set
 		}
+		delete(invalid, k)
 		r.Origin[k] = FromConsumer
 	}
 	errs := make([]error, len(fieldErrs))
@@ -328,8 +339,9 @@ func consumerLabel(i int, topic string) string {
 	return fmt.Sprintf("consumers[%d] (%s)", i, topic)
 }
 
-// consumerRules checks the resolved consumers, each alone and against each other.
-func consumerRules(consumers []Consumer) error {
+// consumerRules checks the resolved consumers, each alone and against each other. invalid, if not
+// nil, has each consumer's fields that didn't parse, which it doesn't check again.
+func consumerRules(consumers []Consumer, invalid []map[string]bool) error {
 	var errs []error
 	sources := map[string]int{} // each topic's first consumer
 	for i, r := range consumers {
@@ -339,7 +351,11 @@ func consumerRules(consumers []Consumer) error {
 	}
 	groups := map[string]int{}
 	for i, r := range consumers {
-		problems := checkConsumer(r)
+		var bad map[string]bool
+		if invalid != nil {
+			bad = invalid[i]
+		}
+		problems := checkConsumer(r, bad)
 		if j, ok := sources[r.DeadLetterTopic]; ok && r.DeadLetterTopic != "" && !r.DeleteDeadLetters {
 			problems = append(problems, fmt.Sprintf("deadLetterTopic %q is the topic %s streams: dead letters must go to a topic no consumer reads",
 				r.DeadLetterTopic, consumerLabel(j, r.DeadLetterTopic)))
@@ -359,19 +375,31 @@ func consumerRules(consumers []Consumer) error {
 	return errors.Join(errs...)
 }
 
-// checkConsumer is what is wrong with r on its own.
-func checkConsumer(r Consumer) []string {
+// checkConsumer is what is wrong with r on its own, besides the fields in invalid, which didn't
+// parse.
+func checkConsumer(r Consumer, invalid map[string]bool) []string {
 	var problems []string
-	if r.Topic == "" {
-		problems = append(problems, "set topic: the topic to stream")
-	} else if err := CheckTopicName(r.Topic); err != nil {
-		problems = append(problems, err.Error())
-	}
-	problems = append(problems, required("endpoint", r.Endpoint, "the Nexus endpoint to deliver to")...)
-	problems = append(problems, required("group", r.Group, "the Kafka consumer group it joins")...)
-	problems = append(problems, required("service", r.Service, "the Nexus service the receiver serves, on the consumer or in defaults")...)
-	problems = append(problems, required("operation", r.Operation, "the operation started for each message, on the consumer or in defaults")...)
 	switch {
+	case invalid["topic"]:
+	case r.Topic == "":
+		problems = append(problems, "set topic: the topic to stream")
+	default:
+		if err := CheckTopicName(r.Topic); err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
+	for _, f := range []struct{ name, value, what string }{
+		{"endpoint", r.Endpoint, "the Nexus endpoint to deliver to"},
+		{"group", r.Group, "the Kafka consumer group it joins"},
+		{"service", r.Service, "the Nexus service the receiver serves, on the consumer or in defaults"},
+		{"operation", r.Operation, "the operation started for each message, on the consumer or in defaults"},
+	} {
+		if !invalid[f.name] {
+			problems = append(problems, required(f.name, f.value, f.what)...)
+		}
+	}
+	switch {
+	case invalid["deadLetterTopic"] || invalid["deleteDeadLetters"]:
 	case r.DeadLetterTopic == "" && !r.DeleteDeadLetters:
 		problems = append(problems, "set deadLetterTopic, the topic undeliverable messages go to, or deleteDeadLetters to true to delete them instead")
 	case r.DeadLetterTopic != "" && r.DeleteDeadLetters:
@@ -382,10 +410,79 @@ func checkConsumer(r Consumer) []string {
 		}
 	default: // deleteDeadLetters alone
 	}
-	if r.OperationTimeout <= 0 {
-		problems = append(problems, "operationTimeout must be more than 0")
+	if !invalid["operationTimeout"] && r.OperationTimeout < minOperationTimeout {
+		problems = append(problems, fmt.Sprintf("operationTimeout must be at least %s, not %s: an operation that times out before its receiver "+
+			"can start work loses the message", minOperationTimeout, r.OperationTimeout))
 	}
 	return problems
+}
+
+// minOperationTimeout is the least operationTimeout allowed. Less can only be a mistake, such as
+// "1ns" or "5ms": it is shorter than the round trips to start the operation and the receiver's
+// workflow, so every operation would time out and every message be lost.
+const minOperationTimeout = time.Second
+
+// duplicateKeys is an error for each key set twice in one JSON object of data, which
+// json.Unmarshal would let the last win silently. A syntax error is left to json.Unmarshal.
+func duplicateKeys(data []byte) []error {
+	w := keyWalker{dec: json.NewDecoder(bytes.NewReader(data))}
+	if w.value("") != nil {
+		return nil
+	}
+	return w.errs
+}
+
+// keyWalker walks a JSON document's tokens, collecting duplicate keys.
+type keyWalker struct {
+	dec  *json.Decoder
+	errs []error
+}
+
+// value walks one value, at path.
+func (w *keyWalker) value(path string) error {
+	tok, err := w.dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		err = w.object(path)
+	case json.Delim('['):
+		for i := 0; w.dec.More() && err == nil; i++ {
+			err = w.value(fmt.Sprintf("%s[%d]", path, i))
+		}
+	default: // a scalar
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = w.dec.Token() // the closing } or ]
+	return err
+}
+
+// object walks an object's keys and values, after its {.
+func (w *keyWalker) object(path string) error {
+	seen := map[string]bool{}
+	for w.dec.More() {
+		tok, err := w.dec.Token()
+		if err != nil {
+			return err
+		}
+		k := fmt.Sprint(tok) // a key is always a string
+		p := k
+		if path != "" {
+			p = path + "." + k
+		}
+		if seen[k] {
+			w.errs = append(w.errs, fmt.Errorf("%s is set twice: each key goes in once", p))
+		}
+		seen[k] = true
+		if err := w.value(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // required is the problem with the required field name whose value is v, if it is unset or blank;

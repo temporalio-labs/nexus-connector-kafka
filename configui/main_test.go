@@ -137,14 +137,19 @@ func TestTest_ReportsEverySettingsProblemAsStartupDoes(t *testing.T) {
 	require.Error(t, startupErr)
 	problems := ct.CheckTitled(t, resp, "Settings").Problems
 	require.Equal(t, strings.Split(startupErr.Error(), "\n"), problems)
-	require.Equal(t, []string{"set KAFKA_BROKERS: the Kafka brokers, as comma-separated host:port"}, problems, "rules wait for valid variables")
+	require.Equal(t, []string{
+		"set KAFKA_BROKERS: the Kafka brokers, as comma-separated host:port",
+		`consumers[0] (orders): operationTimeout must be a duration such as "500ms" or "1h", not "soon"`,
+		`consumers[0] (orders): startFrom must be "oldest" or "newest", not "yesterday"`,
+		"consumers[0] (orders): set endpoint: the Nexus endpoint to deliver to",
+		"consumers[0] (orders): set group: the Kafka consumer group it joins",
+		"consumers[0] (orders): set service: the Nexus service the receiver serves, on the consumer or in defaults",
+		"consumers[0] (orders): set operation: the operation started for each message, on the consumer or in defaults",
+	}, problems, "an invalid variable doesn't hide the consumers' problems")
 
 	values["KAFKA_BROKERS"] = "127.0.0.1:1"
 	_, resp = ct.PostTest(t, configui.NewServer(pageTitle, ct.BaseEnv(t, nil), programs), configui.TestRequest{Program: "inbound", Values: values})
-	require.Equal(t, []string{
-		`consumers[0] (orders): operationTimeout must be a duration such as "500ms" or "1h", not "soon"`,
-		`consumers[0] (orders): startFrom must be "oldest" or "newest", not "yesterday"`,
-	}, ct.CheckTitled(t, resp, "Settings").Problems)
+	require.Equal(t, problems[1:], ct.CheckTitled(t, resp, "Settings").Problems)
 	require.Contains(t, ct.CheckTitled(t, resp, "Temporal").Problems[0], "Failed to connect to Temporal at 127.0.0.1:1")
 	require.Equal(t, "Fix the consumers first: the Settings check lists what is wrong.", ct.CheckTitled(t, resp, "Consumers").Skipped)
 }
@@ -156,7 +161,7 @@ func TestTest_ReadsTheLastMessage(t *testing.T) {
 	brokers := newCluster(t, []string{"orders", "billing"}, "first", "last order")
 	h := configui.NewServer(pageTitle, ct.BaseEnv(t, settings.Map{"KAFKA_TOPICS": "replaced-by-the-page"}), programs)
 	req := configui.TestRequest{Program: "outbound", Values: map[string]string{
-		"KAFKA_BROKERS": brokers, "KAFKA_TOPICS": "orders,billing", "KAFKA_PASSWORD": "typed_s3cret", "TEMPORAL_ADDRESS": "127.0.0.1:1",
+		"KAFKA_BROKERS": brokers, "KAFKA_TOPICS": "orders,billing", "TEMPORAL_API_KEY": "typed_s3cret", "TEMPORAL_ADDRESS": "127.0.0.1:1",
 	}}
 	for range 2 {
 		raw, resp := ct.PostTest(t, h, req)

@@ -1,5 +1,5 @@
 // Package kafka is the Kafka code the Outbound Connector and the Inbound Connector share:
-// connecting, reading in batches, and writing. It has no Temporal code.
+// connecting, reading one message at a time, and writing. It has no Temporal code.
 //
 // The Inbound Connector reads with a GroupMember, which joins a consumer group so Kafka splits the
 // partitions among the running Inbound Connectors. The Outbound Connector only writes.
@@ -21,7 +21,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
-// StartFrom is where a group starts reading a partition it has no committed offset for.
+// StartFrom is where a group starts reading a partition it has no committed offset for, or whose
+// committed offset is no longer in the log.
 type StartFrom string
 
 const (

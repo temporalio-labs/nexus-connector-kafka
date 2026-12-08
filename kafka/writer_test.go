@@ -2,6 +2,7 @@ package kafka_test
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"testing"
 	"time"
@@ -34,7 +35,6 @@ func TestWriter_RejectedAndWritten(t *testing.T) {
 		if err != nil {
 			require.ErrorIs(t, err, kafka.ErrRejected, "message %d", i)
 			require.ErrorIs(t, err, kerr.MessageTooLarge)
-			require.False(t, kafka.RetrySoon(err))
 			require.Equal(t, int32(1), rec.Partition, "only partition 1 refuses")
 			rejected++
 			continue
@@ -66,33 +66,38 @@ func TestWriter_RetryableIsNotRejected(t *testing.T) {
 	err = w.Write(ctx, &kgo.Record{Topic: "t", Value: []byte("a")})
 	require.Error(t, err)
 	require.NotErrorIs(t, err, kafka.ErrRejected)
-	require.False(t, kafka.RetrySoon(err))
 }
 
-// Errors kgo marks not retriable but a later attempt can get past, such as a broker's
-// UNKNOWN_SERVER_ERROR, aren't Rejected but RetrySoon, so the write is tried again.
+// A broker's UNKNOWN_SERVER_ERROR, which kgo marks not retriable but a later attempt can get past,
+// isn't Rejected, so the caller's server retries the write. The error is Kafka's.
 func TestWriter_UnknownServerErrorIsNotRejected(t *testing.T) {
 	cfg, refused := testenv.Refusing(t, func(int32) bool { return true }, kerr.UnknownServerError)
 	w, err := kafka.NewWriter(cfg)
 	require.NoError(t, err)
 	t.Cleanup(w.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
 	defer cancel()
 	err = w.Write(ctx, &kgo.Record{Topic: testenv.Topic, Value: []byte("a")})
 	require.NotErrorIs(t, err, kafka.ErrRejected)
 	require.ErrorIs(t, err, kerr.UnknownServerError, "Kafka refused it")
-	require.True(t, kafka.RetrySoon(err))
-	require.Positive(t, refused())
+	require.Equal(t, 1, refused(), "kgo doesn't retry it: the caller's server does")
 }
 
-func TestRetrySoon(t *testing.T) {
-	for _, err := range []error{kerr.UnknownServerError, kerr.OutOfOrderSequenceNumber, kerr.DuplicateSequenceNumber,
-		kerr.InvalidProducerEpoch, fmt.Errorf("wrapped: %w", kerr.UnknownServerError)} {
-		require.True(t, kafka.RetrySoon(err), err.Error())
-	}
-	for _, err := range []error{kerr.MessageTooLarge, kerr.NotLeaderForPartition, context.DeadlineExceeded, nil} {
-		require.False(t, kafka.RetrySoon(err), "%v", err)
-	}
+// A retriable error Kafka keeps giving, such as NOT_ENOUGH_REPLICAS, comes back as Kafka's own
+// error before the context ends, not as "context deadline exceeded", so the caller and the log can
+// name it.
+func TestWriter_PersistentRetriableErrorIsNamed(t *testing.T) {
+	cfg, refused := testenv.Refusing(t, func(int32) bool { return true }, kerr.NotEnoughReplicas)
+	w, err := kafka.NewWriter(cfg)
+	require.NoError(t, err)
+	t.Cleanup(w.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	defer cancel()
+	err = w.Write(ctx, &kgo.Record{Topic: testenv.Topic, Value: []byte("a")})
+	require.ErrorIs(t, err, kerr.NotEnoughReplicas, "%v", err)
+	require.NotErrorIs(t, err, kafka.ErrRejected, "retrying can fix it")
+	require.NoError(t, ctx.Err(), "returned before the deadline")
+	require.Greater(t, refused(), 1, "kgo retried it first")
 }
 
 // consume reads n records from cfg's topic, from every partition, without a consumer group.
@@ -113,10 +118,10 @@ func consume(t *testing.T, cfg kafka.Config, n int) []*kgo.Record {
 	return out
 }
 
-// The dead-letter writer allows a record as large as its topic's max.message.bytes, so a dead letter
-// for a record Kafka accepted, larger than kgo's default batch limit (about 1 MB), is written. The
-// ordinary writer, with kgo's default, refuses it.
-func TestDeadLetterWriter_TopicsOwnLimit(t *testing.T) {
+// The broker, not the client, decides whether a record is too large: a write over kgo's default
+// batch limit (about 1 MB) that the topic's max.message.bytes allows is written, by the writer and
+// the dead-letter writer, and one over the topic's limit is refused by Kafka for good.
+func TestWriter_BrokerDecidesSize(t *testing.T) {
 	cfg := testenv.Kafka(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -129,17 +134,45 @@ func TestDeadLetterWriter_TopicsOwnLimit(t *testing.T) {
 	for _, r := range resp {
 		require.NoError(t, r.Err)
 	}
-	big := func() *kgo.Record {
-		return &kgo.Record{Topic: testenv.DeadLetterTopic, Value: make([]byte, 2<<20)}
+	// Random, so compression can't shrink it under a limit.
+	record := func(size int) *kgo.Record {
+		v := make([]byte, size)
+		_, _ = rand.Read(v)
+		return &kgo.Record{Topic: testenv.DeadLetterTopic, Value: v}
 	}
 
 	w, err := kafka.NewWriter(cfg)
 	require.NoError(t, err)
 	defer w.Close()
-	require.ErrorIs(t, w.Write(ctx, big()), kerr.MessageTooLarge)
+	require.NoError(t, w.Write(ctx, record(2<<20)))
+	err = w.Write(ctx, record(5<<20))
+	require.ErrorIs(t, err, kafka.ErrRejected)
+	require.ErrorIs(t, err, kerr.MessageTooLarge)
+}
 
-	dl, err := kafka.NewDeadLetterWriter(ctx, cfg, []string{testenv.DeadLetterTopic})
+// Writes with no key, sent one at a time, are spread over every partition in turn, not all put on
+// one. Writes with a key still go to the partition the key hashes to.
+func TestWriter_KeylessWritesSpread(t *testing.T) {
+	cfg := testenv.Kafka(t) // Topic has three partitions
+	w, err := kafka.NewWriter(cfg)
 	require.NoError(t, err)
-	defer dl.Close()
-	require.NoError(t, dl.Write(ctx, big()))
+	t.Cleanup(w.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	perPartition := map[int32]int{}
+	for i := range 6 {
+		rec := &kgo.Record{Topic: testenv.Topic, Value: fmt.Appendf(nil, "%d", i)}
+		require.NoError(t, w.Write(ctx, rec))
+		perPartition[rec.Partition]++
+	}
+	require.Equal(t, map[int32]int{0: 2, 1: 2, 2: 2}, perPartition)
+
+	keyed := map[int32]bool{}
+	for range 3 {
+		rec := &kgo.Record{Topic: testenv.Topic, Key: []byte("k"), Value: []byte("v")}
+		require.NoError(t, w.Write(ctx, rec))
+		keyed[rec.Partition] = true
+	}
+	require.Len(t, keyed, 1, "one key, one partition")
 }

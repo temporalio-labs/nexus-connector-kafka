@@ -3,7 +3,10 @@ package setup
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/temporalio/nexus-connector-kafka/kafka"
@@ -24,7 +27,7 @@ var KafkaSection = &settings.Section{Title: "Kafka", Variables: []*settings.Vari
 
 // KafkaRules check the Kafka variables against each other. Every program with KafkaSection lists
 // them in its Rules.
-var KafkaRules = []func(settings.Env) error{mechanismRule, tlsRule}
+var KafkaRules = []func(settings.Env) error{loginRule, mechanismRule, tlsRule}
 
 var clientLogLevelSetting = settings.Define(settings.Variable{
 	Name:    "KAFKA_CLIENT_LOG_LEVEL",
@@ -40,11 +43,41 @@ var brokersSetting = settings.Define(settings.Variable{
 	Help: "The Kafka brokers to connect to, as a comma-separated list of `host:port`, such as " +
 		"`broker1:9092,broker2:9092`. One reachable broker is enough to find the rest.",
 }, func(v string) ([]string, error) {
-	if v == "" {
+	if strings.TrimSpace(v) == "" {
 		return nil, settings.Required("KAFKA_BROKERS", "the Kafka brokers, as comma-separated host:port")
 	}
-	return strings.Split(v, ","), nil
+	var brokers []string
+	var errs []error
+	for _, b := range strings.Split(v, ",") {
+		b = strings.TrimSpace(b)
+		if err := checkBroker(b); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		brokers = append(brokers, b)
+	}
+	return brokers, errors.Join(errs...)
 })
+
+// checkBroker checks one entry of KAFKA_BROKERS. franz-go would take an empty entry as
+// localhost:9092 and fail to dial an entry with a scheme, so both would pass startup and then fail
+// forever.
+func checkBroker(b string) error {
+	switch {
+	case b == "":
+		return errors.New("KAFKA_BROKERS has an empty entry: remove the extra comma")
+	case strings.Contains(b, "://"):
+		return fmt.Errorf("KAFKA_BROKERS entry %q has a scheme: give host:port only, such as broker1:9092", b)
+	}
+	host, port, err := net.SplitHostPort(b)
+	if err != nil || host == "" {
+		return fmt.Errorf("KAFKA_BROKERS entry %q must be host:port, such as broker1:9092", b)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("KAFKA_BROKERS entry %q: the port must be a number from 1 to 65535", b)
+	}
+	return nil
+}
 
 var usernameSetting = settings.Define(settings.Variable{
 	Name:    "KAFKA_USERNAME",
@@ -76,8 +109,25 @@ var mechanismSetting = settings.Define(settings.Variable{
 	return m, nil
 })
 
+// loginRule refuses half a login: with a username alone, Kafka would be sent an empty password; with
+// a password alone, there would be no login and the password would be ignored.
+func loginRule(env settings.Env) error {
+	user, password := settings.Get(env, usernameSetting.Name), settings.Get(env, passwordSetting.Name)
+	switch {
+	case user != "" && password == "":
+		return errors.New("KAFKA_USERNAME is set but KAFKA_PASSWORD isn't: set both to log in, or neither")
+	case user == "" && password != "":
+		return errors.New("KAFKA_PASSWORD is set but KAFKA_USERNAME isn't: set both to log in, or neither")
+	}
+	return nil
+}
+
 // mechanismRule refuses a mechanism with no username, which would otherwise be ignored silently.
+// An invalid mechanism is reported by its own check alone.
 func mechanismRule(env settings.Env) error {
+	if _, err := mechanismSetting.Get(env); err != nil {
+		return nil
+	}
 	if settings.Get(env, mechanismSetting.Name) != "" && settings.Get(env, usernameSetting.Name) == "" {
 		return errors.New("KAFKA_SASL_MECHANISM is set but KAFKA_USERNAME isn't: set the username and password, " +
 			"or unset KAFKA_SASL_MECHANISM for no login")
@@ -127,10 +177,10 @@ func tlsRule(env settings.Env) error {
 		ClientCert: settings.Get(env, tlsClientCertSetting.Name),
 		ClientKey:  settings.Get(env, tlsClientKeySetting.Name),
 	}
-	tlsOn, _ := tlsSetting.Get(env) // rules run only once every value is valid
+	tlsOn, tlsErr := tlsSetting.Get(env) // an invalid KAFKA_TLS is reported by its own check
 	on := tlsOn || files != (kafka.TLSFiles{})
 	switch {
-	case files != (kafka.TLSFiles{}) && settings.Get(env, tlsSetting.Name) != "" && !tlsOn:
+	case files != (kafka.TLSFiles{}) && settings.Get(env, tlsSetting.Name) != "" && tlsErr == nil && !tlsOn:
 		return errors.New("KAFKA_TLS is false but a KAFKA_TLS_*_PATH is set: unset KAFKA_TLS, or the paths")
 	case (files.ClientCert == "") != (files.ClientKey == ""):
 		return errors.New("set KAFKA_TLS_CLIENT_CERT_PATH and KAFKA_TLS_CLIENT_KEY_PATH together, for mTLS")
@@ -160,6 +210,10 @@ func Kafka(vals *settings.Values) (kafka.Config, error) {
 			return kafka.Config{}, fmt.Errorf("Kafka TLS: %w", err)
 		}
 		cfg.TLS = tlsCfg
+	}
+	if cfg.Username != "" && cfg.Mechanism == kafka.Plain && cfg.TLS == nil {
+		// Allowed, for a network the user trusts, but never by accident.
+		slog.Warn("KAFKA_SASL_MECHANISM is PLAIN without TLS, so the Kafka password is sent unencrypted: set KAFKA_TLS=true unless the network is trusted")
 	}
 	return cfg, nil
 }

@@ -18,12 +18,16 @@ package startup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/codec"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/temporalclient"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 )
 
@@ -69,7 +73,8 @@ func (s *Startup) Config(err error) {
 
 // Temporal loads the Temporal client options from the environment (temporalclient.Options: the
 // TEMPORAL_* variables, the profile file, which must set the namespace, and the payload codec) and
-// connects, recording any problem. The client is nil if either failed.
+// connects, recording any problem, including a namespace Temporal says doesn't exist. The client is
+// nil if loading or dialing failed.
 func (s *Startup) Temporal() (client.Options, client.Client) {
 	opts, err := temporalclient.Options(s.env)
 	if err != nil {
@@ -83,7 +88,27 @@ func (s *Startup) Temporal() (client.Options, client.Client) {
 		return opts, nil
 	}
 	s.client = c
+	s.Add("Failed to connect to Temporal", namespaceExists(c, opts.Namespace))
 	return opts, c
+}
+
+// namespaceTimeout bounds asking Temporal whether the namespace exists.
+const namespaceTimeout = 10 * time.Second
+
+// namespaceExists returns an error if Temporal says namespace doesn't exist. Dialing doesn't check
+// it, so a misspelled namespace would otherwise pass startup and then fail every call. Any other
+// answer, such as an API key not allowed to describe the namespace, isn't a problem here: the
+// program's own calls will say what is wrong.
+func namespaceExists(c client.Client, namespace string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), namespaceTimeout)
+	defer cancel()
+	_, err := c.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: namespace})
+	var nsNotFound *serviceerror.NamespaceNotFound
+	var notFound *serviceerror.NotFound
+	if errors.As(err, &nsNotFound) || errors.As(err, &notFound) {
+		return fmt.Errorf("namespace %q doesn't exist: create it, or set TEMPORAL_NAMESPACE to one that does", namespace)
+	}
+	return nil
 }
 
 // Problems is every problem recorded, as one error, or nil if there are none. If there are any, it

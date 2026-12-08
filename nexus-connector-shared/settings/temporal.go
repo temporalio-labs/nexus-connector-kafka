@@ -56,7 +56,7 @@ func (t Temporal) Section() *Section {
 			},
 			{
 				Name: "TEMPORAL_TLS", Default: "on with an API key or any TLS setting, else off",
-				Help: "`true` or `1` to connect with TLS, `false` or `0` not to. Any other value is ignored.",
+				Help: "`true` or `1` to connect with TLS, `false` or `0` not to. Any other value stops the program at startup.",
 			},
 			{
 				Name: "TEMPORAL_TLS_CLIENT_CERT_PATH", Default: "none",
@@ -88,7 +88,8 @@ func (t Temporal) Section() *Section {
 			},
 			{
 				Name: "TEMPORAL_TLS_DISABLE_HOST_VERIFICATION", Default: "false",
-				Help: "`true` or `1` to accept a server certificate that doesn't name the host. For testing only.",
+				Help: "`true` or `1` to accept a server certificate that doesn't name the host. For testing only. A value other " +
+					"than `true`, `false`, `1` or `0` stops the program at startup.",
 			},
 			{
 				Name: "TEMPORAL_CLIENT_AUTHORITY", Default: "the address",

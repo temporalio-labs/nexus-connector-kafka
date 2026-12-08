@@ -74,19 +74,31 @@ func TestNoOwnClient(t *testing.T) {
 func TestLocalOnly(t *testing.T) {
 	h := newServer(t, nil)
 
+	// No other site may frame any response, refusals included.
+	noFrames := func(rec *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		require.Equal(t, "frame-ancestors 'none'", rec.Header().Get("Content-Security-Policy"), what)
+		require.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"), what)
+	}
+
 	req := httptest.NewRequest(http.MethodGet, "http://evil.example:8090/api/settings", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusForbidden, rec.Code, "a Host other than localhost is refused")
+	noFrames(rec, "the refusal of another Host")
 
 	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8090/api/test", strings.NewReader(`{}`))
 	req.Header.Set("Content-Type", "text/plain")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusUnsupportedMediaType, rec.Code, "a POST that isn't JSON is refused")
+	noFrames(rec, "the refusal of a POST that isn't JSON")
 
-	require.Equal(t, http.StatusOK, ct.Get(t, h, "/").Code)
-	require.Equal(t, http.StatusOK, ct.Get(t, h, "/api/settings").Code)
+	for _, path := range []string{"/", "/api/settings"} {
+		rec := ct.Get(t, h, path)
+		require.Equal(t, http.StatusOK, rec.Code, path)
+		noFrames(rec, path)
+	}
 }
 
 func TestTest_RefusesABadRequest(t *testing.T) {

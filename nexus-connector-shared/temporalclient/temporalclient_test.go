@@ -86,3 +86,33 @@ func TestSection(t *testing.T) {
 	require.Equal(t, "mine", section.Settings[0].Value)
 	require.Equal(t, "t.example:7233", section.Settings[1].Value)
 }
+
+// A namespace of only whitespace, from the variable or the profile file, names nothing.
+func TestOptions_NamespaceWhitespace(t *testing.T) {
+	_, err := Options(settings.Map{"TEMPORAL_CONFIG_FILE": filepath.Join(t.TempDir(), "none.toml"), "TEMPORAL_NAMESPACE": "  "})
+	require.EqualError(t, err, `the namespace (TEMPORAL_NAMESPACE, or namespace in the Temporal profile file) is only whitespace, "  ": set it to the namespace the program runs in`)
+
+	file := filepath.Join(t.TempDir(), "temporal.toml")
+	require.NoError(t, os.WriteFile(file, []byte("[profile.default]\nnamespace = \" \"\n"), 0o600))
+	_, err = Options(settings.Map{"TEMPORAL_CONFIG_FILE": file})
+	require.ErrorContains(t, err, "is only whitespace")
+}
+
+// envconfig ignores a TLS switch it can't read; Options refuses it, naming the variable and the
+// values it takes.
+func TestOptions_TLSSwitches(t *testing.T) {
+	base := func(name, value string) settings.Map {
+		return settings.Map{"TEMPORAL_CONFIG_FILE": filepath.Join(t.TempDir(), "none.toml"), "TEMPORAL_NAMESPACE": "ns", name: value}
+	}
+	for _, name := range []string{"TEMPORAL_TLS", "TEMPORAL_TLS_DISABLE_HOST_VERIFICATION"} {
+		_, err := Options(base(name, "maybe"))
+		require.EqualError(t, err, name+` must be true, false, 1 or 0, not "maybe"`)
+		for _, ok := range []string{"", "true", "FALSE", "1", "0"} {
+			_, err := Options(base(name, ok))
+			require.NoError(t, err, "%s=%q", name, ok)
+		}
+	}
+	opts, err := Options(base("TEMPORAL_TLS", "True"))
+	require.NoError(t, err)
+	require.NotNil(t, opts.ConnectionOptions.TLS)
+}

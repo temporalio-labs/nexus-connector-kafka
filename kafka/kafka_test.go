@@ -85,9 +85,14 @@ func TestStartOffset(t *testing.T) {
 		{"past the end", 11, true, StartFromOldest, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, startOffset(tc.committed, tc.known, 2, 10, tc.startFrom))
+			require.Equal(t, tc.want, startOffset(tc.committed, tc.known, 2, 10, tc.startFrom, false))
 		})
 	}
+	// Once the group has commits on the topic, a partition with none was added since: it starts at
+	// oldest even with newest. One whose commit is gone still starts where startFrom says.
+	require.Equal(t, int64(2), startOffset(0, false, 2, 10, StartFromNewest, true))
+	require.Equal(t, int64(10), startOffset(1, true, 2, 10, StartFromNewest, true))
+	require.Equal(t, int64(5), startOffset(5, true, 2, 10, StartFromNewest, true))
 }
 
 func newMember(t *testing.T, cfg Config, group string) *GroupMember {
@@ -451,4 +456,37 @@ func TestWaitForTopics_EmptyRefused(t *testing.T) {
 	require.EqualError(t, err, "no topics to wait for")
 	_, err = WaitForTopics(context.Background(), Config{Brokers: []string{"127.0.0.1:1"}}, []string{"a", ""}, time.Hour, time.Second, nil)
 	require.EqualError(t, err, "a topic to wait for is empty")
+}
+
+// With newest, a partition added to the topic while the group runs starts at its oldest message,
+// not its end: newest is for the group's first start only, so the messages written to the new
+// partition before the group noticed it aren't skipped.
+func TestGroupMember_NewestReadsAPartitionAddedWhileRunning(t *testing.T) {
+	cfg := newCluster(t)
+	produce(t, cfg, 0, "before the first start")
+	m := newMemberFrom(t, cfg, "g", StartFromNewest)
+	join(t, m)
+
+	cl, err := kgo.NewClient(cfg.clientOpts()...)
+	require.NoError(t, err)
+	resp, err := kadm.NewClient(cl).CreatePartitions(context.Background(), 1, testTopic)
+	cl.Close()
+	require.NoError(t, err)
+	require.NoError(t, resp[testTopic].Err)
+	produce(t, cfg, 3, "early")
+	m.client.ForceMetadataRefresh()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for {
+		msg, err := m.Next(ctx)
+		require.NoError(t, err, "the new partition's message never came")
+		if msg.Empty() {
+			require.NoError(t, m.Commit(ctx, msg)) // let the rebalance go ahead
+			continue
+		}
+		require.Equal(t, "early", string(msg.Record.Value))
+		require.EqualValues(t, 3, msg.Record.Partition)
+		return
+	}
 }
