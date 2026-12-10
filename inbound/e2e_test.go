@@ -9,7 +9,7 @@ import (
 
 	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/nexussend"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/temporalclient"
@@ -31,7 +31,8 @@ const (
 // the operation for a message failFirst picks, once.
 type receiver struct {
 	mu        sync.Mutex
-	got       []string
+	got       []string // each message's value: its text, or its bytes
+	inputs    []kafkaapi.ReceiveInput
 	failed    map[string]bool
 	failFirst func(value string) bool
 	delay     time.Duration // how long each operation takes before it records its messages
@@ -53,8 +54,12 @@ func (r *receiver) service() *nexus.Service {
 		time.Sleep(r.delay) //nolint:forbidigo // a slow receiver
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		v := in.Value
+		v := string(in.ValueBytes)
+		if in.Value != nil {
+			v = *in.Value
+		}
 		r.got = append(r.got, v)
+		r.inputs = append(r.inputs, in)
 		if r.failFirst != nil && r.failFirst(v) && !r.failed[v] {
 			r.failed[v] = true
 			return kafkaapi.ReceiveOutput{}, nexus.NewOperationFailedErrorf("failing %s once", v)
@@ -122,14 +127,27 @@ func TestEndToEnd_ReceiverGetsTheValueAsAString(t *testing.T) {
 	require.Equal(t, []string{`{"id": 1, "name": "Zoë"}`, ""}, env.receiver.values())
 }
 
+// With byteValues, a receiver gets exactly each message's bytes as valueBytes, even ones that
+// aren't valid UTF-8, through Temporal's JSON; a tombstone arrives as empty bytes.
+func TestEndToEnd_ReceiverGetsByteValues(t *testing.T) {
+	env := startE2E(t, &receiver{})
+	binary := []byte{0xff, 0x00, 0xfe, 'a'}
+	produceRecords(t, env.kafkaCfg, &kgo.Record{Value: binary}, &kgo.Record{Key: []byte("deleted")})
+	startInbound(t, env.kafkaCfg, "g", env.starter, func(rd *reader) { rd.byteValues = true })
+	env.receiver.waitFor(t, 2)
+	env.receiver.mu.Lock()
+	defer env.receiver.mu.Unlock()
+	require.Equal(t, []kafkaapi.ReceiveInput{{ValueBytes: binary}, {ValueBytes: []byte{}}}, env.receiver.inputs)
+}
+
 // A message delivered again matches the completed operation and starts nothing new.
 func TestEndToEnd_RedeliveryStartsNothing(t *testing.T) {
 	env := startE2E(t, &receiver{})
 	input := kafka.Record{Topic: "events", Partition: 0, Offset: 7, Timestamp: "2026-10-22T00:00:00Z", Value: []byte("once")}
 	id := operationID("g", input)
-	require.NoError(t, env.starter.Send(context.Background(), nexussend.Operation{ID: id, Input: kafkaapi.ReceiveInput{Value: string(input.Value)}}))
+	require.NoError(t, env.starter.Send(context.Background(), nexussend.Operation{ID: id, Input: kafkaapi.ReceiveInput{Value: new(string(input.Value))}}))
 	env.receiver.waitFor(t, 1)
-	require.NoError(t, env.starter.Send(context.Background(), nexussend.Operation{ID: id, Input: kafkaapi.ReceiveInput{Value: string(input.Value)}}))
+	require.NoError(t, env.starter.Send(context.Background(), nexussend.Operation{ID: id, Input: kafkaapi.ReceiveInput{Value: new(string(input.Value))}}))
 	require.Never(t, func() bool { return len(env.receiver.values()) > 1 }, time.Second, 50*time.Millisecond)
 }
 
@@ -138,7 +156,7 @@ func TestEndToEnd_RedeliveryStartsNothing(t *testing.T) {
 func TestEndToEnd_FailedOperationIsNotRunAgain(t *testing.T) {
 	env := startE2E(t, &receiver{failFirst: func(v string) bool { return v == "fail-me" }})
 	input := kafka.Record{Topic: "events", Partition: 0, Offset: 8, Timestamp: "2026-10-22T00:00:00Z", Value: []byte("fail-me")}
-	op := nexussend.Operation{ID: operationID("g", input), Input: kafkaapi.ReceiveInput{Value: string(input.Value)}}
+	op := nexussend.Operation{ID: operationID("g", input), Input: kafkaapi.ReceiveInput{Value: new(string(input.Value))}}
 	require.NoError(t, env.starter.Send(context.Background(), op))
 	env.receiver.waitFor(t, 1)
 	handle := env.connector.GetNexusOperationHandle(client.GetNexusOperationHandleOptions{OperationID: op.ID})
@@ -158,7 +176,7 @@ func TestEndToEnd_FailedOperationIsNotRunAgain(t *testing.T) {
 func TestEndToEnd_ServerRefusalIsUndeliverable(t *testing.T) {
 	env := startE2E(t, &receiver{})
 	input := kafka.Record{Topic: "events", Timestamp: "2026-10-22T00:00:00Z", Value: []byte(strings.Repeat("x", 2500*1024))}
-	err := env.starter.Send(context.Background(), nexussend.Operation{ID: operationID("g", input), Input: kafkaapi.ReceiveInput{Value: string(input.Value)}})
+	err := env.starter.Send(context.Background(), nexussend.Operation{ID: operationID("g", input), Input: kafkaapi.ReceiveInput{Value: new(string(input.Value))}})
 	require.ErrorIs(t, err, nexussend.ErrTooLarge, "%v", err)
 }
 
@@ -166,7 +184,7 @@ func TestEndToEnd_ServerRefusalIsUndeliverable(t *testing.T) {
 // decompression larger than max". The sender reports it as too large, rather than retrying forever.
 func TestEndToEnd_OverGRPCLimitIsUndeliverable(t *testing.T) {
 	env := startE2E(t, &receiver{})
-	op := nexussend.Operation{ID: "kafka-too-large-for-grpc", Input: kafkaapi.ReceiveInput{Value: strings.Repeat("x", 5<<20)}}
+	op := nexussend.Operation{ID: "kafka-too-large-for-grpc", Input: kafkaapi.ReceiveInput{Value: new(strings.Repeat("x", 5<<20))}}
 	err := env.starter.Send(context.Background(), op)
 	require.ErrorIs(t, err, nexussend.ErrTooLarge, "%v", err)
 }
@@ -199,7 +217,7 @@ func TestEndToEnd_EncryptedDelivery(t *testing.T) {
 
 	input := kafka.Record{Topic: "events", Timestamp: "2026-10-22T00:00:00Z", Value: []byte("secret-2")}
 	id := operationID("encrypted", input)
-	require.NoError(t, sender.Send(context.Background(), nexussend.Operation{ID: id, Input: kafkaapi.ReceiveInput{Value: string(input.Value)}, Summary: "Kafka events/0/0"}))
+	require.NoError(t, sender.Send(context.Background(), nexussend.Operation{ID: id, Input: kafkaapi.ReceiveInput{Value: new(string(input.Value))}, Summary: "Kafka events/0/0"}))
 	rcv.waitFor(t, 1)
 	require.Equal(t, []string{"secret-2"}, rcv.values())
 

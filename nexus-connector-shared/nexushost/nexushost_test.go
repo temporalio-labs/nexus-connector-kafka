@@ -59,9 +59,9 @@ func TestProgram_HostSectionsAroundTheConnectors(t *testing.T) {
 	for _, s := range p.Sections {
 		titles = append(titles, s.Title)
 	}
-	require.Equal(t, []string{"Nexus service", "Test", "Temporal"}, titles)
+	require.Equal(t, []string{"Nexus service", "Test", "Logging", "Temporal"}, titles)
 	require.Equal(t, TaskQueueEnvVar, p.Sections[0].Variables[0].Name)
-	require.Equal(t, "See the docs.", p.Sections[2].Variables[0].Docs)
+	require.Equal(t, "See the docs.", p.Sections[3].Variables[0].Docs)
 }
 
 // Every problem is reported at once, before connecting is attempted to matter, and nothing is left open.
@@ -103,6 +103,18 @@ func TestReport_TaskQueueConnectorThenTemporal(t *testing.T) {
 	require.Contains(t, r, `Take Nexus requests on the task queue "q"`)
 	require.Contains(t, r, "Paint things blue.")
 	require.Less(t, strings.Index(r, TaskQueueEnvVar), strings.Index(r, "TEST_COLOR"))
+}
+
+// An invalid LOG_LEVEL or LOG_FORMAT is a startup problem like any other.
+func TestRun_ReportsInvalidLogSettings(t *testing.T) {
+	env := settings.Map{TaskQueueEnvVar: "q", "TEST_COLOR": "blue", "TEMPORAL_NAMESPACE": "ns",
+		"LOG_LEVEL": "verbose", "LOG_FORMAT": "xml"}
+	s := startup.New(ProgramName, env)
+	s.Dial = func(client.Options) (client.Client, error) { return nil, errors.New("no server") }
+	err := run(context.Background(), &fakeConnector{}, env, s)
+	require.ErrorContains(t, err, "Invalid Outbound Connector configuration:")
+	require.ErrorContains(t, err, `LOG_LEVEL must be debug, info, warn or error, not "verbose"`)
+	require.ErrorContains(t, err, `LOG_FORMAT must be text or json, not "xml"`)
 }
 
 // A task queue or namespace of only whitespace, or a TLS switch envconfig would ignore, stops the

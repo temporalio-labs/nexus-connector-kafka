@@ -12,8 +12,9 @@ import (
 
 	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/kafka"
+	"github.com/temporalio/nexus-connector-kafka/kafka/outbound/kafkacaller"
 	"github.com/temporalio/nexus-connector-kafka/test/testenv"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -30,7 +31,7 @@ func writeValue(t *testing.T, w *topicWriter, requestID, value string, timeout t
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	start := time.Now()
-	_, err := w.write(ctx, requestID, kafkaapi.WriteInput{Topic: testenv.Topic, Value: []byte(value)})
+	_, err := w.write(ctx, requestID, kafkaapi.WriteInput{Topic: testenv.Topic, Value: &value})
 	return time.Since(start), err
 }
 
@@ -62,6 +63,54 @@ func TestWrite_DedupeID(t *testing.T) {
 		dedupe[v] = string(r.Headers[0].Value)
 	}
 	require.Equal(t, map[string]string{"a": "kafka-write-req-1", "b": "kafka-write-req-1", "c": "kafka-write-req-2"}, dedupe)
+}
+
+// A write's value reaches Kafka as exactly its text's UTF-8 bytes, and an empty string as an empty
+// value.
+func TestWrite_ValueIsTheTextsUTF8Bytes(t *testing.T) {
+	cfg := testenv.Kafka(t)
+	writer, err := kafka.NewWriter(cfg)
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	w := newTopicWriter(writer, []string{testenv.Topic})
+
+	want := [][]byte{{'a', 's', 'c', 'i', 'i'}, {'Z', 'o', 0xc3, 0xab}, {0xe2, 0x9c, 0x93}, {}}
+	for _, v := range want {
+		_, err := writeValue(t, w, "req", string(v), 10*time.Second)
+		require.NoError(t, err)
+	}
+
+	var got [][]byte
+	for _, r := range consume(t, cfg, len(want)) {
+		got = append(got, r.Value)
+	}
+	require.ElementsMatch(t, want, got)
+}
+
+// A write's valueBytes reaches Kafka as exactly its bytes, whether or not they are valid UTF-8, and
+// empty bytes as an empty value, not a null one (a tombstone).
+func TestWrite_ValueBytesIsTheBytes(t *testing.T) {
+	cfg := testenv.Kafka(t)
+	writer, err := kafka.NewWriter(cfg)
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	w := newTopicWriter(writer, []string{testenv.Topic})
+
+	for _, encoded := range []string{"/wD+YQ==", ""} { // 0xff 0x00 0xfe 'a', and nothing
+		in, err := decodeInput(rawJSON(`{"topic":"` + testenv.Topic + `","valueBytes":"` + encoded + `"}`))
+		require.NoError(t, err)
+		_, err = w.write(context.Background(), "req", in)
+		require.NoError(t, err)
+	}
+
+	var got [][]byte
+	for _, r := range consume(t, cfg, 2) {
+		got = append(got, r.Value)
+	}
+	require.ElementsMatch(t, [][]byte{{0xff, 0x00, 0xfe, 'a'}, {}}, got)
+	for _, v := range got {
+		require.NotNil(t, v, "not a tombstone")
+	}
 }
 
 // refusing is a Kafka that refuses every write with kafkaErr, and a topicWriter for it.
@@ -104,7 +153,7 @@ func TestWrite_UnknownServerErrorIsRetryable(t *testing.T) {
 	he := handlerError(testTopic, err)
 	require.Equal(t, nexus.HandlerErrorTypeUnavailable, he.Type)
 	require.True(t, he.Retryable())
-	requireWriteError(t, he, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "UNKNOWN_SERVER_ERROR"})
+	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "UNKNOWN_SERVER_ERROR"})
 }
 
 // A retriable error Kafka keeps giving, NOT_ENOUGH_REPLICAS, is named to the caller, in the
@@ -117,7 +166,7 @@ func TestWrite_PersistentRetriableErrorIsNamed(t *testing.T) {
 	he := handlerError(testTopic, err)
 	require.True(t, he.Retryable())
 	require.Contains(t, he.Message, "NOT_ENOUGH_REPLICAS")
-	requireWriteError(t, he, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "NOT_ENOUGH_REPLICAS"})
+	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "NOT_ENOUGH_REPLICAS"})
 }
 
 // testTopic is the topic the handler error tests name.
@@ -125,11 +174,11 @@ const testTopic = "orders"
 
 // requireWriteError checks that err's cause is an ApplicationError with no type of the
 // connector's own, the given retryability, and want as its one detail.
-func requireWriteError(t *testing.T, err error, nonRetryable bool, want kafkaapi.WriteError) {
+func requireWriteError(t *testing.T, err error, errType string, nonRetryable bool, want kafkaapi.WriteError) {
 	t.Helper()
 	var appErr *temporal.ApplicationError
 	require.ErrorAs(t, err, &appErr)
-	require.Empty(t, appErr.Type(), "no error type of the connector's own")
+	require.Equal(t, errType, appErr.Type())
 	require.Equal(t, nonRetryable, appErr.NonRetryable())
 	var got kafkaapi.WriteError
 	require.NoError(t, appErr.Details(&got))
@@ -147,20 +196,20 @@ func TestHandlerError(t *testing.T) {
 	require.Equal(t, nexus.HandlerErrorTypeInternal, he.Type)
 	require.False(t, he.Retryable())
 	require.Contains(t, he.Message, "MESSAGE_TOO_LARGE")
-	requireWriteError(t, he, true, kafkaapi.WriteError{Topic: testTopic, KafkaError: "MESSAGE_TOO_LARGE"})
+	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaRejected, true, kafkaapi.WriteError{Topic: testTopic, KafkaError: "MESSAGE_TOO_LARGE"})
 
 	transient := fmt.Errorf("write: %w", errors.New("REQUEST_TIMED_OUT"))
 	require.ErrorAs(t, handlerError(testTopic, transient), &he)
 	require.True(t, he.Retryable())
 	require.Equal(t, nexus.HandlerErrorTypeUnavailable, he.Type)
 	require.Equal(t, "write: REQUEST_TIMED_OUT", he.Message)
-	requireWriteError(t, he, false, kafkaapi.WriteError{Topic: testTopic})
+	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testTopic})
 	require.NotErrorIs(t, he, transient, "the Go error isn't carried as a cause")
 
 	retriable := fmt.Errorf("write: %w", kerr.NotLeaderForPartition)
 	require.ErrorAs(t, handlerError(testTopic, retriable), &he)
 	require.True(t, he.Retryable())
-	requireWriteError(t, he, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "NOT_LEADER_FOR_PARTITION"})
+	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "NOT_LEADER_FOR_PARTITION"})
 }
 
 // A write to a topic not on the list is a bad request, refused before anything is sent to Kafka, and its message
@@ -172,7 +221,7 @@ func TestWrite_TopicNotAllowed(t *testing.T) {
 	w := newTopicWriter(writer, []string{"orders", "billing"})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, err = w.write(ctx, "req", kafkaapi.WriteInput{Topic: "payroll", Value: []byte("a")})
+	_, err = w.write(ctx, "req", kafkaapi.WriteInput{Topic: "payroll", Value: new("a")})
 	require.Error(t, err)
 
 	var he *nexus.HandlerError
@@ -184,7 +233,33 @@ func TestWrite_TopicNotAllowed(t *testing.T) {
 	require.Equal(t, `topic "payroll" isn't one this Outbound Connector writes to`, appErr.Message())
 	require.NotContains(t, he.Message, "orders")
 	require.NotContains(t, he.Message, "billing")
-	requireWriteError(t, he, true, kafkaapi.WriteError{Topic: "payroll"})
+	requireWriteError(t, he, kafkacaller.ErrorTypeTopicNotAllowed, true, kafkaapi.WriteError{Topic: "payroll"})
+}
+
+// A write naming a huge topic that isn't allowed gets the topic back clipped, in the error's
+// message, its WriteError and the log line, never the whole name the caller sent.
+func TestWrite_TopicNotAllowedIsClipped(t *testing.T) {
+	writer, err := kafka.NewWriter(kafka.Config{Brokers: []string{"127.0.0.1:1"}}) // never reached
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	w := newTopicWriter(writer, []string{"orders"})
+	huge := strings.Repeat("A", 1<<20)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err = w.write(ctx, "req", kafkaapi.WriteInput{Topic: huge, Value: new("a")})
+	require.Error(t, err)
+
+	he := handlerError(huge, err)
+	var buf strings.Builder
+	newFailureReport(slog.New(slog.NewTextHandler(&buf, nil))).failed(huge, err, he)
+
+	require.Less(t, len(he.Message), 2*maxReasonLen)
+	var details kafkaapi.WriteError
+	var appErr *temporal.ApplicationError
+	require.ErrorAs(t, he, &appErr)
+	require.NoError(t, appErr.Details(&details))
+	require.Equal(t, truncate(huge), details.Topic)
+	require.Less(t, buf.Len(), 4*maxReasonLen)
 }
 
 // Input that isn't a valid WriteInput is a BAD_REQUEST that says what was wrong, with a WriteError
@@ -194,11 +269,23 @@ func TestDecodeInput(t *testing.T) {
 		name, json, topic string
 		want              []string
 	}{
-		{"no topic", `{"value":"YQ=="}`, "", []string{"topic: required"}},
-		{"empty topic", `{"topic":"","value":"YQ=="}`, "", []string{"topic: must have length >= 1"}},
-		{"no value", `{"topic":"orders"}`, "orders", []string{"value: required"}},
-		{"value not base64", `{"topic":"orders","value":"not base64!"}`, "orders", []string{"value: must be base64-encoded"}},
-		{"unknown field", `{"topic":"orders","value":"YQ==","key":"k"}`, "orders", []string{"key: unknown field"}},
+		{"no topic", `{"value":"a"}`, "", []string{"topic: required"}},
+		{"empty topic", `{"topic":"","value":"a"}`, "", []string{"topic: must have length >= 1"}},
+		{"no value", `{"topic":"orders"}`, "orders", []string{"value or valueBytes: required"}},
+		{"value and valueBytes", `{"topic":"orders","value":"a","valueBytes":"YQ=="}`, "orders", []string{"value and valueBytes: set only one"}},
+		{"empty value and valueBytes", `{"topic":"orders","value":"","valueBytes":""}`, "orders", []string{"value and valueBytes: set only one"}},
+		{"value not a string", `{"topic":"orders","value":[1]}`, "orders", []string{"value: expected string"}},
+		{"valueBytes not base64", `{"topic":"orders","valueBytes":"not base64!"}`, "orders", []string{"valueBytes: must be base64-encoded"}},
+		{"valueBytes null", `{"topic":"orders","valueBytes":null}`, "orders", []string{"valueBytes: explicit null not allowed"}},
+		{"topic twice", `{"topic":"other","topic":"orders","value":"a"}`, "orders", []string{"topic is set twice"}},
+		{"value twice", `{"topic":"orders","value":"a","value":"b"}`, "orders", []string{"value is set twice"}},
+		{"valueBytes twice", `{"topic":"orders","valueBytes":"YQ==","valueBytes":"Yg=="}`, "orders", []string{"valueBytes is set twice"}},
+		{"invalid UTF-8 byte", "{\"topic\":\"orders\",\"value\":\"a\xffb\"}", "", []string{"not valid UTF-8"}},
+		{"unpaired high surrogate", `{"topic":"orders","value":"a\ud800b"}`, "", []string{"not valid UTF-8"}},
+		{"high surrogate at the end", `{"topic":"orders","value":"\ud800"}`, "", []string{"not valid UTF-8"}},
+		{"high surrogate then not a low one", `{"topic":"orders","value":"\ud800\u0041"}`, "", []string{"not valid UTF-8"}},
+		{"unpaired low surrogate", `{"topic":"orders","value":"\udc00"}`, "", []string{"not valid UTF-8"}},
+		{"unknown field", `{"topic":"orders","value":"a","key":"k"}`, "orders", []string{"key: unknown field"}},
 		{"two problems", `{"value":1}`, "", []string{"topic: required", "value: expected string"}},
 		{"not JSON", `{"topic":`, "", []string{"not a JSON object"}},
 		{"not an object", `["orders"]`, "", []string{"not a JSON object"}},
@@ -213,19 +300,31 @@ func TestDecodeInput(t *testing.T) {
 			for _, w := range tc.want {
 				require.Contains(t, he.Message, w)
 			}
-			requireWriteError(t, he, true, kafkaapi.WriteError{Topic: tc.topic})
+			requireWriteError(t, he, kafkacaller.ErrorTypeInvalidInput, true, kafkaapi.WriteError{Topic: tc.topic})
 		})
 	}
 
-	// A huge value that isn't base64 isn't quoted whole in the error.
-	_, err := decodeInput(rawJSON(`{"topic":"orders","value":"` + strings.Repeat("!", 1<<20) + `"}`))
+	// A huge unknown field's name isn't quoted whole in the error.
+	_, err := decodeInput(rawJSON(`{"topic":"orders","value":"a","` + strings.Repeat("k", 1<<20) + `":1}`))
 	require.Less(t, len(err.Error()), 1000)
 
-	payload, err := converter.GetDefaultDataConverter().ToPayload(kafkaapi.WriteInput{Topic: "orders", Value: []byte("a")})
+	// A surrogate pair, and an escaped backslash before a u, are text.
+	in, err := decodeInput(rawJSON(`{"topic":"orders","value":"\ud83d\ude00 \\ud800 \\\ud83d\ude00"}`))
 	require.NoError(t, err)
-	in, err := decodeInput(converter.NewRawValue(payload))
-	require.NoError(t, err)
-	require.Equal(t, kafkaapi.WriteInput{Topic: "orders", Value: []byte("a")}, in)
+	require.Equal(t, "\U0001F600 \\ud800 \\\U0001F600", *in.Value)
+
+	for _, want := range []kafkaapi.WriteInput{
+		{Topic: "orders", Value: new("a")},
+		{Topic: "orders", Value: new("")}, // an empty value is a value
+		{Topic: "orders", ValueBytes: []byte{0xff, 0x00}},
+		{Topic: "orders", ValueBytes: []byte{}}, // and so are empty bytes
+	} {
+		payload, err := converter.GetDefaultDataConverter().ToPayload(want)
+		require.NoError(t, err)
+		in, err := decodeInput(converter.NewRawValue(payload))
+		require.NoError(t, err)
+		require.Equal(t, want, in)
+	}
 }
 
 // rawJSON is s as a JSON payload, as the operation receives it, without checking it is JSON.

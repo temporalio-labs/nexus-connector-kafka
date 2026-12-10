@@ -12,32 +12,35 @@ The Kafka connector ships as two programs, which can run side by side on the sam
 
 - **The Inbound Connector** reads messages from Kafka topics and starts one Nexus operation per
   message on a service you implement. Your receiver gets each message's value as a string
-  (`{"value": "..."}`), so it needs to know nothing about Kafka.
+  (`{"value": "..."}`), or as bytes if you choose, so it needs to know nothing about Kafka.
 - **The Outbound Connector** serves a Nexus operation, `write`, that writes one message to a Kafka
   topic it allows.
 
 ```
- Inbound Connector                           namespace: kafka-test
+ namespace: connectors                       namespace: kafka-test
 ┌──────────────────────────────┐  Nexus     ┌─────────────────────────────────┐
-│ consumer group member        │──────────▶ │ KafkaMessageReceiver.receive    │
-│  one operation per message   │  endpoint  │  (your service; one call per    │
-└──────────────────────────────┘            │   message, input: its value)    │
-                                            └─────────────────────────────────┘
+│ Inbound Connector:           │──────────▶ │ your receiver:                  │
+│  consumer group member,      │  endpoint  │  KafkaMessageReceiver.receive,  │
+│  one operation per message   │            │  input: the message's value     │
+└──────────────────────────────┘            └─────────────────────────────────┘
 
  namespace: kafka-test                       namespace: connectors
 ┌──────────────────────────────┐  Nexus     ┌─────────────────────────────────┐
-│ your workflow                │──────────▶ │ Outbound Connector:             │
+│ your workflow:               │──────────▶ │ Outbound Connector:             │
 │  write(topic, message)       │  endpoint  │  KafkaService.write →           │
 │                              │ ◀───────── │  writes to Kafka                │
 └──────────────────────────────┘            └─────────────────────────────────┘
 ```
 
+The namespaces are the demo's: each label names the namespace the box below it runs in.
+
 ## When to use it
 
 **Use the Inbound Connector** when workflows need every message from a Kafka topic. You could write
 your own consumer, but then you manage consumer group membership, offsets, commits and restarts. The
-Inbound Connector does all of that, sends messages it can't deliver to a dead-letter topic instead
-of stalling, and scales by running more copies, up to one per partition.
+Inbound Connector does all of that, sends a message no retry could deliver (too large, or, unless
+it delivers bytes, not valid UTF-8) to a dead-letter topic, retries everything else until it is delivered ([how](docs/how-it-works.md#the-inbound-connector)),
+and scales by running more copies, up to one per partition.
 
 **Use the Outbound Connector** when workflows write to Kafka. For a single workflow, an activity
 that writes to Kafka is often enough. Behind a Nexus endpoint, the Outbound Connector adds what an
@@ -58,20 +61,24 @@ What to know before you start:
   sequence number.
 - **Never share the Inbound Connector's consumer group** with any other Kafka consumer.
 - **Every message costs at least one Temporal Action**, in either direction.
-
-It is not a fit when:
-
-- Your Kafka logs in with AWS IAM, OAuth or Kerberos. TLS, a username and password, and client
-  certificates (mTLS) are supported.
-- You need exactly-once delivery, topic wildcards, or binary (non-UTF-8) message values delivered to
-  your receiver.
+- **Authentication:** TLS, a username and password (SCRAM or PLAIN), and client certificates (mTLS)
+  are supported. AWS IAM, OAuth and Kerberos are not yet supported.
+- **Topics are named one by one** (no wildcards).
+- **Message values are text by default.** `write` takes `value`, text, and writes its UTF-8 bytes,
+  or `valueBytes` for any bytes. The receiver gets `value`, text, and a value read that isn't
+  UTF-8 goes to the dead-letter topic, unless the consumer sets `byteValues`, when it gets
+  `valueBytes` instead.
 
 ## Documentation
 
-There are a lot of options, because the connector is meant to be flexible enough for many Kafka
-setups. Most of them can stay at their defaults: you need a handful of settings to get started.
+**How it works**
+
+- [How it works](docs/how-it-works.md): guarantees and limits, the design and the code.
 
 **Setup**
+
+There are a lot of options, because the connector is meant to be flexible enough for many Kafka
+setups. Most of them can stay at their defaults: you need a handful of settings to get started.
 
 - [Setup](docs/setup.md): create the endpoints, set the environment variables and run each program.
 - There is a setup page that tests your configuration and makes sure everything is set up right:
@@ -89,7 +96,7 @@ setups. Most of them can stay at their defaults: you need a handful of settings 
 
 **Usage and encryption**
 
-- [Typed clients](docs/clients.md): generating typed callers from the contract.
+- [Typed clients](clients/README.md): generated callers for Go, Python, TypeScript, Java and C#.
 - [Encryption](docs/encryption.md): encrypting every payload with your codec.
 - [Troubleshooting](docs/troubleshooting.md): common problems and how to fix them.
 
@@ -100,7 +107,6 @@ setups. Most of them can stay at their defaults: you need a handful of settings 
 
 **For maintainers**
 
-- [How it works](docs/how-it-works.md): the design and the code.
 - [Releasing](RELEASING.md): how to release a new version.
 
 AI agents: see [AGENTS.md](AGENTS.md).

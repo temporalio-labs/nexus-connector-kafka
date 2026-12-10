@@ -1,9 +1,13 @@
 # Troubleshooting
 
+## Logs
+
+Both programs log to stderr. Set `LOG_LEVEL` (`info` by default; `debug` for more) and `LOG_FORMAT`
+(`text` or `json`); see [Environment variables](setup.md#environment-variables).
+
 ## The program won't start
 
-Each program checks all its settings at startup and connects to Temporal. If anything is wrong, it
-lists every problem at once and exits:
+It lists every problem with its settings or its Temporal connection at once, and exits:
 
 ```
 The Outbound Connector can't start:
@@ -13,9 +17,7 @@ Failed to connect to Temporal:
   - failed reaching server: ... connection refused
 ```
 
-Fix what it names. To find problems before starting, use the [setup page](setup.md#test-your-settings)
-(`make configui`). Once it starts, the program logs a configuration report: read it back to confirm
-the setup.
+Fix what it names. To find problems before starting, use the [setup page](setup.md#test-your-settings).
 
 ## The program waits for Kafka
 
@@ -25,7 +27,7 @@ Nothing starts until Kafka has every topic the program uses. Until then it logs,
 WARN  Can't reach Kafka or see these topics yet; retrying  topics=orders,dead-letters error=...
 ```
 
-Fix the cause and it carries on by itself. The common ones:
+Fix the cause and it carries on by itself:
 
 | The error says | Fix |
 |---|---|
@@ -43,31 +45,28 @@ See [Connecting to Kafka](setup.md#connecting-to-kafka).
 ## A write fails or times out
 
 See [Errors](calling-nexus.md#errors). A write that keeps failing for a retryable reason is retried
-until the caller's timeout, so the caller sees a timeout error rather than Kafka's. To find why:
-
-- `temporal workflow describe --workflow-id <id>` in the caller's namespace shows the last attempt's
-  failure on the pending Nexus operation.
-- The Outbound Connector's log sums up failed writes per topic, at most once a minute, with the last
-  error, and logs writes that failed for good at once.
+until the caller's timeout, so the caller sees a timeout error rather than Kafka's. To find why, run
+`temporal workflow describe` on the caller's workflow: its pending Nexus operation shows the last
+attempt's failure. The Outbound Connector's log also has the Kafka errors.
 
 If writes to every topic stall while one topic is failing, fix that topic: repeated failures can make
 the caller's Temporal server pause all writes to the endpoint for a while.
 
 ## A stream stops moving
 
-Read the Inbound Connector's log. Each consumer's lines carry `topic=`, and one consumer stalling
-doesn't hold up the others.
+Read the Inbound Connector's log; each consumer's lines carry `topic=`. Every
+`INBOUND_STATUS_INTERVAL` without a delivery, each consumer logs one of:
 
-- **`Waiting for messages`** with partitions and no errors: the topic is quiet. With `no
-  partitions`, other Inbound Connectors in the group have them all.
-- **`Still delivering a message`**: the consumer is stuck on one message, usually because it can't
-  reach Temporal or the endpoint doesn't exist. The WARN lines above it say why. These errors are
-  retried forever rather than sent to the dead-letter topic, so an outage pauses the stream instead
-  of draining it.
-- **`Reading the topic failed, so this consumer left its consumer group`**: such as a deleted topic
-  or a failed authorization. It rejoins by itself once the cause is fixed.
+- **`Waiting for messages`** with partitions: the topic is quiet. With `no partitions`, other
+  Inbound Connectors in the group have them all.
+- **`Still delivering a message: waiting for its operation to start`**: it can't reach Temporal, or
+  the endpoint doesn't exist. The `The operation didn't start; retrying` lines say why. These are
+  retried forever, never dead-lettered, so an outage pauses the stream instead of draining it.
+- **`Still delivering a message: waiting for the dead-letter topic to take it`**: see
+  [Messages are in the dead-letter topic](#messages-are-in-the-dead-letter-topic).
 
-For more detail from the Kafka client, set `KAFKA_CLIENT_LOG_LEVEL=info`.
+**`Reading the topic failed, so this consumer left its consumer group`** (ERROR): a deleted topic
+or a failed authorization, for example. It rejoins by itself once the cause is fixed.
 
 ## A receiver's operation failed
 
@@ -95,29 +94,54 @@ temporal nexus operation list --namespace connectors \
 ## Messages are in the dead-letter topic
 
 Only messages that can't be sent go there: a value that isn't valid UTF-8 text (such as Avro or
-Protobuf bytes), or one too large for an operation. The dead letter's `dead-letter-reason` header says
-which. To deliver binary values, write them as text, such as JSON or base64. Failures inside your
-receiver never go to the dead-letter topic: see [A receiver's operation
-failed](#a-receivers-operation-failed).
+Protobuf bytes), or one too large for an operation. The `dead-letter-reason` header says which. To
+deliver binary values, set the consumer's `byteValues` to `true`: the receiver then gets every
+value as bytes, in `valueBytes`. Failures inside your receiver
+never go there: see [A receiver's operation failed](#a-receivers-operation-failed).
+
+If a dead letter is over the dead-letter topic's `max.message.bytes`, it is written without the
+message's value; its headers say where to read the message. If Kafka refuses even that (such as
+for permissions), the consumer waits: fix the dead-letter topic and restart, or set
+`deleteDeadLetters`.
 
 ## The Inbound Connector falls behind
 
 Each consumer reads one message at a time, roughly one operation per round trip to Temporal. Run
 more Inbound Connectors with the same consumers, up to one per partition.
 
-## Consumer group rules
+## Another consumer misses messages, or old messages are read again
 
-- **Never share the Inbound Connector's consumer group** with any other Kafka consumer. Separate
-  groups each get every message, so give anything else its own group.
+- **Never share the Inbound Connector's consumer group** with any other Kafka consumer: they split
+  the messages between them. Give anything else its own group.
 - **Kafka forgets an idle group's offsets** after `offsets.retention.minutes` (7 days by default). A
   group whose Inbound Connectors all stop for longer starts again where `startFrom` says.
-- **Give the process a shutdown grace period of about 60 seconds** (such as Kubernetes
-  `terminationGracePeriodSeconds`). Leaving the group during a rebalance can take as long as Kafka's
-  session timeout. Being killed sooner is safe, only slower to hand over.
 
-## Known limitations
+## Shutdown is slow
 
-- **No wildcards.** Topics are exact names, and changing them takes a restart.
-- **No AWS IAM, OAuth or Kerberos login yet.**
-- **The receiver gets only the value**, as text: not the key, headers, timestamp or offset.
-- **`write` can't write a key, headers, or a tombstone** (null value).
+Leaving the consumer group during a rebalance can take as long as Kafka's session timeout. Give the
+process a shutdown grace period of about 60 seconds (such as Kubernetes
+`terminationGracePeriodSeconds`). Being killed sooner is safe, only slower to hand over.
+
+## Encryption
+
+See [Encryption](encryption.md) for the setup.
+
+- **The program waits at startup, logging `Can't use the payload codec yet`**: the codec server
+  isn't reachable, or refused the request (`Unauthorized`: check `TEMPORAL_CODEC_AUTH`). Fix it and
+  the program carries on.
+- **Payloads reach Temporal unencrypted**: the startup report's `payload codec` line says what is
+  used. If it logged `The payload codec returned a test payload unchanged`, `TEMPORAL_CODEC_ENDPOINT`
+  points at a server that doesn't encode; the program runs anyway. To check what Temporal stores,
+  run `temporal workflow show --output json` on a receiver's workflow: each payload's `encoding`
+  should be `binary/encrypted` (base64 in the output).
+- **A worker can't decode `binary/encrypted` payloads**: it has no codec, or a different one or
+  different keys. Every worker that reads these payloads needs the same codec and keys. For the
+  Temporal UI, set the codec server in its settings (`--ui-codec-endpoint` on a dev server).
+- **The codec fails while running**: each call to the codec server is retried for a few seconds,
+  then:
+  - The Inbound Connector doesn't send the message. It logs `The operation didn't start; retrying`
+    naming the codec server, and the consumer waits on that message until the codec works. Nothing
+    is dead-lettered or started twice.
+  - The Outbound Connector fails the write with a retryable error, which the caller's server retries
+    until the caller's timeout. If the codec fails after the message was written, the retry writes
+    it again, with the same `dedupe-id`.

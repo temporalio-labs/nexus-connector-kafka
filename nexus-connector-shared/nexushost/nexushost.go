@@ -8,7 +8,8 @@
 //
 //	func main() {
 //		if err := nexushost.Main(httpconnector.Connector{}); err != nil {
-//			log.Fatal(err)
+//			fmt.Fprintln(os.Stderr, err)
+//			os.Exit(1)
 //		}
 //	}
 package nexushost
@@ -17,12 +18,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/connector"
+	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/logging"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/report"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/startup"
@@ -47,12 +49,13 @@ var TaskQueue = settings.Define(settings.Variable{
 }, settings.RequiredText(TaskQueueEnvVar, "the task queue the "+ProgramName+"'s Nexus endpoint targets"))
 
 // Program is every variable the Outbound Connector reads when it runs conn: the host's task queue
-// first, then the connector's own sections, then the Temporal connection. The setup page and the
+// first, then the connector's own sections, then logging, then the Temporal connection. The setup page and the
 // generated docs use it, so they list exactly what the program reads.
 func Program(conn connector.Connector) *settings.Program {
 	s := conn.Settings()
 	sections := []*settings.Section{{Title: "Nexus service", Variables: []*settings.Variable{TaskQueue.Variable}}}
 	sections = append(sections, s.Sections...)
+	sections = append(sections, logging.Section())
 	sections = append(sections, settings.Temporal{
 		NamespaceHelp: "The namespace the " + ProgramName + " runs in. The Nexus endpoint must target it and `" + TaskQueueEnvVar +
 			"`. There is no default: the " + ProgramName + " won't start unless this or the profile file sets it.",
@@ -68,12 +71,14 @@ func Program(conn connector.Connector) *settings.Program {
 }
 
 // Main runs conn as the Outbound Connector until the process is interrupted or terminated, reading
-// its settings from the process's environment. It returns Run's error: the caller, a program's
-// main, exits with it.
+// its settings from the process's environment, and logging as LOG_LEVEL and LOG_FORMAT say. It
+// returns Run's error: the caller, a program's main, prints it and exits.
 func Main(conn connector.Connector) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return Run(ctx, conn, settings.OS())
+	env := settings.OS()
+	logging.Install(env)
+	return Run(ctx, conn, env)
 }
 
 // Run runs conn as the Outbound Connector, with its settings read from env, until ctx ends. It
@@ -102,15 +107,16 @@ func run(ctx context.Context, conn connector.Connector, env settings.Env, s *sta
 	defer c.Close()
 	defer func() {
 		if err := inst.Close(); err != nil {
-			log.Printf("Closing the connector: %v", err)
+			slog.Error("Closing the connector failed", "error", err)
 		}
 	}()
 
 	taskQueue := TaskQueue.From(vals)
-	log.Print(Report(env, taskQueue, opts, inst))
+	// Several lines for people to read, so written as is rather than as one log line.
+	fmt.Fprintln(os.Stderr, Report(env, taskQueue, opts, inst))
 	if err := s.Ready(ctx, inst.Wait); err != nil {
 		if errors.Is(err, startup.ErrStopped) {
-			log.Print("Stopped while starting")
+			slog.Info("Stopped while starting")
 			return nil
 		}
 		return err
@@ -118,7 +124,7 @@ func run(ctx context.Context, conn connector.Connector, env settings.Env, s *sta
 
 	w := worker.New(c, taskQueue, worker.Options{})
 	inst.Register(w)
-	log.Printf("Starting worker on namespace %q, task queue %q", opts.Namespace, taskQueue)
+	slog.Info("Starting worker", "namespace", opts.Namespace, "taskQueue", taskQueue)
 	// Ended when run returns too, so interruptCh's goroutine stops even if the worker fails first.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -133,7 +139,7 @@ func run(ctx context.Context, conn connector.Connector, env settings.Env, s *sta
 func Report(env settings.Env, taskQueue string, opts client.Options, inst connector.Instance) string {
 	sections, behavior := inst.Report(env)
 	all := append([]report.Section{{Title: "Nexus service", Settings: []report.Setting{{Name: TaskQueueEnvVar, Value: taskQueue}}}}, sections...)
-	all = append(all, temporalclient.Section(env, opts))
+	all = append(all, logging.ReportSection(env), temporalclient.Section(env, opts))
 	behavior = append([]string{fmt.Sprintf("Take Nexus requests on the task queue %q: point the %s's Nexus endpoint at it.",
 		taskQueue, ProgramName)}, behavior...)
 	return report.Format(ProgramName, all, behavior)

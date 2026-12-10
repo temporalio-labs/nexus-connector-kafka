@@ -3,12 +3,9 @@
 How to configure and run the Kafka connector's two programs, the Inbound Connector and the Outbound
 Connector. To try both locally first, with a dev server and Docker Kafka, see [Testing](testing.md).
 
-Most settings have defaults you can keep. Two things help you get the rest right:
-
-- **The setup page** tests your configuration before you run anything: run `make configui` and open
-  <http://localhost:8090>. See [Test your settings](#test-your-settings).
-- **Startup checks.** Each program checks all its settings when it starts, and won't start if
-  anything is wrong. It lists every problem at once, so you can fix them in one go.
+Most settings have defaults you can keep. The [setup page](#test-your-settings) tests your
+configuration before you run anything, and each program checks its settings at startup and lists
+every problem at once.
 
 ## Prerequisites
 
@@ -24,9 +21,10 @@ consumer group and starts one Nexus operation per message, through the consumer'
 ### 1. Implement the receiver
 
 Implement `KafkaMessageReceiver.receive`, a Nexus service you write in any Temporal SDK. Its input
-is `ReceiveInput`, one field, `value`: the message's value as a string (`""` for an empty or null
-value). Its output, `ReceiveOutput`, is empty. The schema is in
-[`kafka.nexusrpc.yaml`](../kafka.nexusrpc.yaml); Go types are in `generated/kafkaapi`.
+is `ReceiveInput`: the message's value as a string in `value`, or, if the consumer sets
+`byteValues` to `true`, as bytes in `valueBytes` (base64 in JSON). Never both; an empty or null
+value is `""` in either. Its output, `ReceiveOutput`, is empty. The schema is in
+[`clients/kafka.nexusrpc.yaml`](../clients/kafka.nexusrpc.yaml); generated types are in [`clients/`](../clients/README.md).
 [`test/inboundreceiver/main.go`](../test/inboundreceiver/main.go) is a working Go example to copy.
 
 - **Back it with a workflow**, so the work is durable.
@@ -37,8 +35,8 @@ value). Its output, `ReceiveOutput`, is empty. The schema is in
 
 ### 2. Create the dead-letter topics
 
-Messages that can't be delivered (a value that isn't valid UTF-8 text, or one too large for an
-operation) go to a dead-letter topic. Create one in Kafka, or set the consumer's
+Messages that can't be delivered (one too large for an operation, or, without `byteValues`, a
+value that isn't valid UTF-8 text) go to a dead-letter topic. Create one in Kafka, or set the consumer's
 `deleteDeadLetters` to `true` to log and skip them instead. Consumers can share a dead-letter topic.
 
 ### 3. Create the Nexus endpoints
@@ -123,6 +121,12 @@ temporal operator nexus endpoint create \
 Then call it from a workflow: [with the Go plugin](calling-with-plugin.md) or [through
 Nexus](calling-nexus.md).
 
+## Check it works
+
+Send a message and see it arrive: [Testing](testing.md) demo steps
+[5](testing.md#5-write-a-message-and-watch-it-arrive-terminal-6) and
+[8](testing.md#8-write-to-each-topic-terminal-6). If something fails: [Troubleshooting](troubleshooting.md).
+
 ## Starting Temporal
 
 The Inbound Connector's namespace needs standalone Nexus operations. On a dev server:
@@ -188,8 +192,8 @@ Both programs connect to Temporal the way the `temporal` CLI does: set `TEMPORAL
 namespace's gRPC endpoint, `TEMPORAL_NAMESPACE` to its name, and `TEMPORAL_API_KEY` to an API key.
 The CLI's profile file and the other `TEMPORAL_*` variables below also work.
 
-The namespace and `NEXUS_TASK_QUEUE` have no defaults, so a missing setting can't silently send work
-to another deployment. Connectors can share a namespace: each serves its own task queue.
+The namespace and `NEXUS_TASK_QUEUE` have no defaults. Connectors can share a namespace: each
+serves its own task queue.
 
 ## Inbound consumers
 
@@ -241,13 +245,14 @@ The fields (generated from `setup/consumers.go` with `make docs`):
 | Field | In `defaults` | Default | Meaning |
 |---|---|---|---|
 | `topic` | no: on each consumer | required | The topic to stream. Each topic is in one consumer only. |
-| `endpoint` | no: on each consumer | required | The Nexus endpoint the consumer delivers messages to, one operation per message. It routes to the receiver you implement, `KafkaMessageReceiver.receive`, whose input is `{"value": ...}`, the message's value as a string and nothing else. |
+| `endpoint` | no: on each consumer | required | The Nexus endpoint the consumer delivers messages to, one operation per message. It routes to the receiver you implement, `KafkaMessageReceiver.receive`, whose input is the message's value and nothing else (see `byteValues`). |
 | `group` | no: on each consumer | required | The consumer group the consumer joins, used as is. Inbound Connectors with the same group share the topic's partitions. Don't share it with any other consumer, or with an Inbound Connector in another environment; no two consumers may use the same group. |
 | `service` | yes | required | The Nexus service the receiver serves, such as `KafkaMessageReceiver`, the contract's name. Set it on the consumer or in `defaults`. |
-| `operation` | yes | required | The operation started for each message, such as `receive`, the contract's name. Its input is `{"value": ...}`, the message's value as a string; its output is ignored. Set it on the consumer or in `defaults`. |
+| `operation` | yes | required | The operation started for each message, such as `receive`, the contract's name. Its input is the message's value (see `byteValues`); its output is ignored. Set it on the consumer or in `defaults`. |
 | `startFrom` | yes | `oldest` | Where a partition starts when the consumer group has no committed offset for it, or its committed offset is no longer in the partition (retention removed it, or the topic was created again; a warning says so): `oldest`, every message still in the topic, or `newest`, only messages written from then on. `newest` is for the group's first start: once the group has a committed offset on any partition of the topic, a partition with none (one added since) starts at `oldest`, so nothing written to it is skipped. See [How it works](how-it-works.md#where-reading-starts). |
-| `deadLetterTopic` | yes | none | An existing topic, not one any consumer streams, for messages that can't be delivered: a value that isn't valid UTF-8, or one too large for an operation's input. Set this or `deleteDeadLetters`, not both. On a consumer, either one replaces the other from `defaults`. |
-| `deleteDeadLetters` | yes | `false` | `true` to log and skip messages that can't be delivered (a value that isn't valid UTF-8, or too large), instead of writing them to `deadLetterTopic`. |
+| `deadLetterTopic` | yes | none | An existing topic, not one any consumer streams, for messages that can't be delivered: one too large for an operation's input, or, unless `byteValues` is `true`, a value that isn't valid UTF-8. Set this or `deleteDeadLetters`, not both. On a consumer, either one replaces the other from `defaults`. |
+| `deleteDeadLetters` | yes | `false` | `true` to log and skip messages that can't be delivered (too large, or a value that isn't valid UTF-8), instead of writing them to `deadLetterTopic`. |
+| `byteValues` | yes | `false` | `true` to deliver each value as bytes, `{"valueBytes": ...}` (base64 in JSON), so any value can be delivered; a null (tombstone) or empty value arrives as `""`. `false` delivers it as text, `{"value": ...}`, and sends a value that isn't valid UTF-8 to the dead-letter topic. |
 | `operationTimeout` | yes | `"24h"` | How long each operation may take, such as `"30m"` or `"24h"`. At least `"1s"`. |
 <!-- consumers:end -->
 
@@ -272,7 +277,7 @@ tests your values. The tables are generated from `setup/settings.go` and `setup/
 | `KAFKA_TLS_SERVER_CA_CERT_PATH` |  | the system's | The path to the certificate (PEM) of the authority that signed the brokers' certificates, if it isn't a public one. Turns on TLS. |
 | `KAFKA_TLS_CLIENT_CERT_PATH` |  | none | For mTLS: the path to the client certificate (PEM) the program logs in with, with `KAFKA_TLS_CLIENT_KEY_PATH`. Turns on TLS. |
 | `KAFKA_TLS_CLIENT_KEY_PATH` |  | none | For mTLS: the path to the client certificate's private key (PEM), with `KAFKA_TLS_CLIENT_CERT_PATH`. |
-| `KAFKA_CLIENT_LOG_LEVEL` |  | warn | How much the Kafka client library (franz-go) logs, in the program's log; at `warn`, failed connections to brokers, failed logins and consumer group errors, which show why the program stopped making progress: `error`, `warn`, `info` or `debug`; `info` and `debug` log much more, for chasing a problem. |
+| `KAFKA_CLIENT_LOG_LEVEL` |  | warn | How much the Kafka client library (franz-go) logs, in the program's log; at `warn`, failed connections to brokers, failed logins and consumer group errors, which show why the program stopped making progress: `error`, `warn`, `info` or `debug`; `info` and `debug` log much more, for chasing a problem. `debug` lines show only with `LOG_LEVEL=debug`. |
 
 ### Inbound Connector
 
@@ -281,6 +286,13 @@ tests your values. The tables are generated from `setup/settings.go` and `setup/
 | `INBOUND_CONFIG` | unless INBOUND_CONFIG_FILE is set |  | The consumers, as JSON: a `defaults` section, then `consumers`, one per topic, each with its `topic` and `endpoint` and any setting that differs from `defaults`. Set this or `INBOUND_CONFIG_FILE`, not both. See [Inbound consumers](#inbound-consumers). |
 | `INBOUND_CONFIG_FILE` | unless INBOUND_CONFIG is set |  | The path to a file holding the consumers, as `INBOUND_CONFIG` would. Set this or `INBOUND_CONFIG`, not both. |
 | `INBOUND_STATUS_INTERVAL` |  | 5m | When nothing has been delivered for this long, such as `5m` or `1h`, the Inbound Connector logs a status line for each consumer saying which partitions it has and when it last delivered, and again each interval after, so a quiet topic can be told apart from a stalled Inbound Connector. `0` to turn it off. |
+
+### Logging
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LOG_LEVEL` |  | info | The least severe log lines to write: `debug`, `info`, `warn` or `error`. `debug` is for chasing a problem. |
+| `LOG_FORMAT` |  | text | `text` for `key=value` lines, or `json` for one JSON object per line, for a log collector. |
 
 ### Temporal
 
@@ -334,7 +346,7 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 | `KAFKA_TLS_SERVER_CA_CERT_PATH` |  | the system's | The path to the certificate (PEM) of the authority that signed the brokers' certificates, if it isn't a public one. Turns on TLS. |
 | `KAFKA_TLS_CLIENT_CERT_PATH` |  | none | For mTLS: the path to the client certificate (PEM) the program logs in with, with `KAFKA_TLS_CLIENT_KEY_PATH`. Turns on TLS. |
 | `KAFKA_TLS_CLIENT_KEY_PATH` |  | none | For mTLS: the path to the client certificate's private key (PEM), with `KAFKA_TLS_CLIENT_CERT_PATH`. |
-| `KAFKA_CLIENT_LOG_LEVEL` |  | warn | How much the Kafka client library (franz-go) logs, in the program's log; at `warn`, failed connections to brokers, failed logins and consumer group errors, which show why the program stopped making progress: `error`, `warn`, `info` or `debug`; `info` and `debug` log much more, for chasing a problem. |
+| `KAFKA_CLIENT_LOG_LEVEL` |  | warn | How much the Kafka client library (franz-go) logs, in the program's log; at `warn`, failed connections to brokers, failed logins and consumer group errors, which show why the program stopped making progress: `error`, `warn`, `info` or `debug`; `info` and `debug` log much more, for chasing a problem. `debug` lines show only with `LOG_LEVEL=debug`. |
 
 ### Outbound Connector
 
@@ -348,6 +360,13 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 |---|---|---|---|
 | `HTTPS_PROXY` |  | none | *Read by gRPC from the process's environment; also as `https_proxy` when unset or empty.* The proxy for the program's connection to Temporal, such as `http://proxy.example:8080`, or `http://user:password@proxy.example:8080` for a proxy that asks for a password. Kafka brokers are always reached directly, never through it. Connections to `localhost` and loopback addresses never use a proxy. |
 | `NO_PROXY` |  | none | *Read by gRPC from the process's environment; also as `no_proxy` when unset or empty.* Hosts the connection to Temporal reaches without `HTTPS_PROXY`: a comma-separated list of domains (each with its subdomains; with a leading `.`, subdomains only), IP addresses or CIDR ranges, each optionally with a port, or `*` for every host. Kafka doesn't use it. |
+
+### Logging
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LOG_LEVEL` |  | info | The least severe log lines to write: `debug`, `info`, `warn` or `error`. `debug` is for chasing a problem. |
+| `LOG_FORMAT` |  | text | `text` for `key=value` lines, or `json` for one JSON object per line, for a log collector. |
 
 ### Temporal
 

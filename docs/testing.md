@@ -3,9 +3,9 @@
 The demo below runs both programs against a local Temporal and Kafka. It is also a good place to get
 sample code:
 
-- [`test/inboundreceiver`](../test/inboundreceiver): a working receiver for the Inbound Connector,
+- [`test/inboundreceiver`](../test/inboundreceiver/main.go): a working receiver for the Inbound Connector,
   backed by a workflow and idempotent.
-- [`test/nexuscaller`](../test/nexuscaller): a working caller for the Outbound Connector, with the
+- [`test/nexuscaller`](../test/nexuscaller/workflows.go): a working caller for the Outbound Connector, with the
   calling plugin (`WriterWorkflow`) and through Nexus directly (`DirectWriterWorkflow`).
 - [`test/kafka/consumers.json`](../test/kafka/consumers.json): an Inbound Connector configuration
   with two consumers.
@@ -165,6 +165,13 @@ export KAFKA_TLS_CLIENT_CERT_PATH=test/kafka/certs/client.pem
 export KAFKA_TLS_CLIENT_KEY_PATH=test/kafka/certs/client-key.pem
 unset KAFKA_USERNAME KAFKA_PASSWORD
 ```
+
+## Against your own Kafka
+
+Run the demo without step 2, with your own `KAFKA_BROKERS` and credentials in place of
+`test/kafka/.env`'s, and your topics in `KAFKA_TOPICS` and the consumers file. In step 5, write with
+your own producer: the scripts use the Docker Kafka. See [Try TLS and mTLS](#try-tls-and-mtls) for
+the TLS variables and [Connecting to Kafka](setup.md#connecting-to-kafka) for what to set.
 
 ## Tear down
 

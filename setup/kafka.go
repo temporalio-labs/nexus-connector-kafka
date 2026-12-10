@@ -34,7 +34,7 @@ var clientLogLevelSetting = settings.Define(settings.Variable{
 	Default: "warn",
 	Help: "How much the Kafka client library (franz-go) logs, in the program's log; at `warn`, failed connections " +
 		"to brokers, failed logins and consumer group errors, which show why the program stopped making progress: " +
-		settings.LogLevelHelp,
+		settings.LogLevelHelp + " `debug` lines show only with `LOG_LEVEL=debug`.",
 }, settings.LogLevel("KAFKA_CLIENT_LOG_LEVEL"))
 
 var brokersSetting = settings.Define(settings.Variable{

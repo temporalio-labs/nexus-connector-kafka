@@ -9,7 +9,8 @@
 package main
 
 import (
-	"log"
+	"fmt"
+	"os"
 
 	"github.com/temporalio/nexus-connector-kafka/kafka/outbound"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/nexushost"
@@ -17,6 +18,7 @@ import (
 
 func main() {
 	if err := nexushost.Main(outbound.Connector{}); err != nil {
-		log.Fatal(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
 )
@@ -45,6 +45,31 @@ func TestParseConsumers_DefaultsAndOverrides(t *testing.T) {
 	require.Equal(t, "mine", customers.Group, "used as is")
 	require.Equal(t, "Mine", customers.Service, "the consumer wins")
 	require.Equal(t, "receive", customers.Operation, "from defaults")
+}
+
+// byteValues is false unless set; a consumer's value wins over defaults; anything but a boolean
+// is an error.
+func TestParseConsumers_ByteValues(t *testing.T) {
+	consumers, err := ParseConsumers([]byte(`{
+		"defaults": {"service": "S", "operation": "op", "deleteDeadLetters": true},
+		"consumers": [{"topic": "a", "endpoint": "e", "group": "g1"}, {"topic": "b", "endpoint": "e", "group": "g2", "byteValues": true}]}`))
+	require.NoError(t, err)
+	require.False(t, consumers[0].ByteValues, "built in")
+	require.NotContains(t, consumers[0].Origin, "byteValues")
+	require.True(t, consumers[1].ByteValues)
+	require.Equal(t, FromConsumer, consumers[1].Origin["byteValues"])
+
+	consumers, err = ParseConsumers([]byte(`{
+		"defaults": {"service": "S", "operation": "op", "deleteDeadLetters": true, "byteValues": true},
+		"consumers": [{"topic": "a", "endpoint": "e", "group": "g1"}, {"topic": "b", "endpoint": "e", "group": "g2", "byteValues": false}]}`))
+	require.NoError(t, err)
+	require.True(t, consumers[0].ByteValues, "from defaults")
+	require.Equal(t, FromDefaults, consumers[0].Origin["byteValues"])
+	require.False(t, consumers[1].ByteValues, "the consumer wins")
+
+	_, err = ParseConsumers([]byte(`{"defaults": {"byteValues": "yes"},
+		"consumers": [{"topic": "a", "endpoint": "e", "group": "g1", "service": "S", "operation": "op", "deleteDeadLetters": true, "byteValues": 1}]}`))
+	require.EqualError(t, err, "defaults.byteValues must be true or false\nconsumers[0] (a): byteValues must be true or false")
 }
 
 // An empty string in a consumer clears a default.

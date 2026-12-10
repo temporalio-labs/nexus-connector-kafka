@@ -6,7 +6,7 @@
 //		Plugins: []worker.Plugin{kafkacaller.Plugin("kafka-endpoint")},
 //	})
 //
-//	out, err := kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: "orders", Value: value},
+//	out, err := kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: "orders", Value: &text}, // or ValueBytes: bytes
 //		workflow.NexusOperationOptions{ScheduleToCloseTimeout: 15 * time.Minute})
 //
 // It is callplugin for KafkaService. It doesn't touch payload codecs: Write uses the worker's own
@@ -16,10 +16,28 @@
 package kafkacaller
 
 import (
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/callplugin"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
+)
+
+// The type of a failed write's cause, an ApplicationError (appErr.Type()), for callers to tell
+// failures apart. Callers in other languages match the same strings.
+const (
+	// ErrorTypeTopicNotAllowed: the topic isn't one the Outbound Connector writes to. A BAD_REQUEST
+	// handler error, not retried. Nothing was written.
+	ErrorTypeTopicNotAllowed = "TopicNotAllowed"
+	// ErrorTypeInvalidInput: the input isn't a valid WriteInput. A BAD_REQUEST handler error, not
+	// retried. Nothing was written.
+	ErrorTypeInvalidInput = "InvalidInput"
+	// ErrorTypeKafkaRejected: Kafka refused the message for good, such as MESSAGE_TOO_LARGE. A
+	// non-retryable INTERNAL handler error. Nothing was written.
+	ErrorTypeKafkaRejected = "KafkaRejected"
+	// ErrorTypeKafkaUnavailable: anything else, such as Kafka unreachable or slow to acknowledge. A
+	// retryable UNAVAILABLE handler error, which the caller's server retries until the operation
+	// times out.
+	ErrorTypeKafkaUnavailable = "KafkaUnavailable"
 )
 
 // Plugin is the worker plugin that gives the worker's workflows endpoint, the Nexus endpoint that

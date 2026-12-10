@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/nexussend"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/converter"
@@ -25,7 +25,7 @@ func (s *recordingSender) Send(context.Context, nexussend.Operation) error {
 }
 
 func bigOp() nexussend.Operation {
-	return nexussend.Operation{ID: "op", Input: kafkaapi.ReceiveInput{Value: strings.Repeat("x", maxInputSize)}}
+	return nexussend.Operation{ID: "op", Input: kafkaapi.ReceiveInput{Value: new(strings.Repeat("x", maxInputSize))}}
 }
 
 // An input whose encoded size is over what a request to Temporal can carry is refused as too large,
@@ -35,7 +35,7 @@ func TestCheckedSender_TooLargeIsNotSent(t *testing.T) {
 	next := &recordingSender{}
 	err := checkedSender{next: next, dc: converter.GetDefaultDataConverter()}.Send(context.Background(), bigOp())
 	require.ErrorIs(t, err, nexussend.ErrTooLarge)
-	require.ErrorContains(t, err, "over the 4194304 bytes")
+	require.ErrorContains(t, err, "over the 2031616 bytes")
 	require.False(t, next.sent)
 }
 
@@ -56,12 +56,12 @@ func TestCheckedSender_UnreachableSaysSo(t *testing.T) {
 		context.DeadlineExceeded,
 	} {
 		err := checkedSender{next: &recordingSender{err: cause}, dc: converter.GetDefaultDataConverter()}.
-			Send(context.Background(), nexussend.Operation{ID: "op", Input: kafkaapi.ReceiveInput{Value: "v"}})
+			Send(context.Background(), nexussend.Operation{ID: "op", Input: kafkaapi.ReceiveInput{Value: new("v")}})
 		require.ErrorContains(t, err, "can't reach Temporal")
 		require.ErrorIs(t, err, cause)
 	}
 	other := errors.New("endpoint not found")
 	err := checkedSender{next: &recordingSender{err: other}, dc: converter.GetDefaultDataConverter()}.
-		Send(context.Background(), nexussend.Operation{ID: "op", Input: kafkaapi.ReceiveInput{Value: "v"}})
+		Send(context.Background(), nexussend.Operation{ID: "op", Input: kafkaapi.ReceiveInput{Value: new("v")}})
 	require.Equal(t, other, err)
 }

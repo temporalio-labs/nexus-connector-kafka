@@ -25,12 +25,12 @@ worker's namespace must be allowed to call it. Add the plugin to `worker.Options
 
 ```go
 import (
-    "github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+    "github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
     "github.com/temporalio/nexus-connector-kafka/kafka/outbound/kafkacaller"
 )
 
-func OrderWorkflow(ctx workflow.Context, order []byte) error {
-    _, err := kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: "orders", Value: order},
+func OrderWorkflow(ctx workflow.Context, order string) error {
+    _, err := kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: "orders", Value: &order}, // or ValueBytes: data
         workflow.NexusOperationOptions{ScheduleToCloseTimeout: 15 * time.Minute})
     return err
 }
@@ -45,7 +45,7 @@ duplicates.
 - **Errors** are ordinary Temporal errors: check whether the error is retryable, and read Kafka's
   error code from its `WriteError` detail. See [Errors](calling-nexus.md#errors).
 
-`WriterWorkflow` in [`test/nexuscaller`](../test/nexuscaller) is a working example.
+`WriterWorkflow` in [`test/nexuscaller`](../test/nexuscaller/workflows.go) is a working example.
 
 ## Encryption
 

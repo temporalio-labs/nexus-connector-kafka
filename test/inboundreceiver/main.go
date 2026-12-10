@@ -11,7 +11,7 @@ import (
 	"log"
 
 	"github.com/nexus-rpc/sdk-go/nexus"
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/test/encryption" // ENCRYPTION (optional): delete with the block in main
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/contrib/envconfig"
@@ -35,10 +35,15 @@ const (
 // which starts a new receive operation, and so a new ReceiveWorkflow, for every message it reads.
 // The worker in main keeps running and takes each one from the task queue.
 //
-// Its input is the message's value, as a string, and nothing else: no topic, key or headers. A
-// tombstone (null value) arrives as "". Its result is ignored.
+// Its input is the message's value and nothing else: no topic, key or headers. The value is text
+// in in.Value, or, when the consumer sets byteValues, bytes in in.ValueBytes; never both. A
+// tombstone (null value) arrives as "" or empty bytes. Its result is ignored.
 func ReceiveWorkflow(ctx workflow.Context, in kafkaapi.ReceiveInput) (kafkaapi.ReceiveOutput, error) {
-	workflow.GetLogger(ctx).Info("Received message", "value", in.Value)
+	if in.Value != nil {
+		workflow.GetLogger(ctx).Info("Received message", "value", *in.Value)
+	} else {
+		workflow.GetLogger(ctx).Info("Received message as bytes", "bytes", len(in.ValueBytes))
+	}
 	return kafkaapi.ReceiveOutput{}, nil
 }
 

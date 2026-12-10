@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/nexussend"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -39,9 +39,11 @@ type reader struct {
 	deadLetterTopic string
 	// deleteDeadLetters drops undeliverable messages instead of writing them to deadLetterTopic.
 	deleteDeadLetters bool
-	logger            *slog.Logger
-	retryDelay        func(attempt int) time.Duration
-	rejoinDelay       func(attempt int) time.Duration // before joining the group again after reading failed
+	// byteValues sends each value's bytes as valueBytes instead of its text as value.
+	byteValues  bool
+	logger      *slog.Logger
+	retryDelay  func(attempt int) time.Duration
+	rejoinDelay func(attempt int) time.Duration // before joining the group again after reading failed
 	// statusInterval is how long the Inbound Connector goes without delivering before it logs a
 	// status line, and how often after; 0 for never.
 	statusInterval  time.Duration
@@ -179,19 +181,26 @@ func (r *reader) deliverBeforeRebalance(ctx context.Context, msg kafka.Message) 
 }
 
 // errNotUTF8 is the dead-letter reason for a message whose value can't be sent as a string.
-var errNotUTF8 = errors.New("the message's value is not valid UTF-8, and the operation's input is a string")
+var errNotUTF8 = errors.New("the message's value is not valid UTF-8, and the operation's input is a string (set byteValues to true to receive bytes)")
 
-// deliver starts the operation for rec, whose input is rec's value as a string and nothing else. The sender retries
-// until it starts or ctx ends. A message whose value isn't valid UTF-8, or that the server refuses
-// as too large, goes to the dead-letter topic. It returns an error only if ctx ends first.
+// deliver starts the operation for rec, whose input is rec's value and nothing else: as a string
+// (value), or with byteValues as bytes (valueBytes). The sender retries until it starts or ctx
+// ends. A message the server refuses as too large, or without byteValues one whose value isn't
+// valid UTF-8, goes to the dead-letter topic. It returns an error only if ctx ends first.
 func (r *reader) deliver(ctx context.Context, source string, rec kafka.Record) error {
-	if !utf8.Valid(rec.Value) {
+	var input kafkaapi.ReceiveInput
+	switch {
+	case r.byteValues:
+		input.ValueBytes = rec.Value // never nil: a tombstone's is empty, so it is sent as "", not left out
+	case utf8.Valid(rec.Value):
+		input.Value = new(string(rec.Value))
+	default:
 		return r.deadLetter(ctx, rec, errNotUTF8)
 	}
 	id := operationID(source, rec)
 	err := r.sender.Send(ctx, nexussend.Operation{
 		ID:      id,
-		Input:   kafkaapi.ReceiveInput{Value: string(rec.Value)},
+		Input:   input,
 		Summary: fmt.Sprintf("Kafka %s/%d/%d", rec.Topic, rec.Partition, rec.Offset),
 	})
 	if errors.Is(err, nexussend.ErrTooLarge) {
