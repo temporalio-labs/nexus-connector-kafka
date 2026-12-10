@@ -61,15 +61,16 @@ What to know before you start:
   sequence number.
 - **Never share the Inbound Connector's consumer group** with any other Kafka consumer.
 - **Every message costs at least one Temporal Action**, in either direction.
-
-It is not a fit when:
-
-- Your Kafka logs in with AWS IAM, OAuth or Kerberos. TLS, a username and password, and client
-  certificates (mTLS) are supported.
-- You need exactly-once delivery, topic wildcards, or binary (non-UTF-8) message values delivered to
-  your receiver.
+- **Authentication:** TLS, a username and password (SCRAM or PLAIN), and client certificates (mTLS)
+  are supported. AWS IAM, OAuth and Kerberos are not yet supported.
+- **Topics are named one by one** (no wildcards), and **message values must be UTF-8 text**: other
+  values go to the dead-letter topic.
 
 ## Documentation
+
+**How it works**
+
+- [How it works](docs/how-it-works.md): guarantees and limits, the design and the code.
 
 **Setup**
 
@@ -92,10 +93,9 @@ setups. Most of them can stay at their defaults: you need a handful of settings 
 
 **Usage and encryption**
 
-- [Typed clients](clients/): generated callers for Go, Python, TypeScript, Java and C#.
+- [Typed clients](clients/README.md): generated callers for Go, Python, TypeScript, Java and C#.
 - [Encryption](docs/encryption.md): encrypting every payload with your codec.
 - [Troubleshooting](docs/troubleshooting.md): common problems and how to fix them.
-- [How it works](docs/how-it-works.md): guarantees and limits, the design and the code.
 
 **Testing**
 

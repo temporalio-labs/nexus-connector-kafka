@@ -45,7 +45,7 @@ duplicates.
 - **Errors** are ordinary Temporal errors: check whether the error is retryable, and read Kafka's
   error code from its `WriteError` detail. See [Errors](calling-nexus.md#errors).
 
-`WriterWorkflow` in [`test/nexuscaller`](../test/nexuscaller) is a working example.
+`WriterWorkflow` in [`test/nexuscaller`](../test/nexuscaller/workflows.go) is a working example.
 
 ## Encryption
 

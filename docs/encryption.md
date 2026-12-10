@@ -45,6 +45,9 @@ Each payload is an HTTP round trip, so run the codec server close to the program
 
 ### With a codec compiled in
 
+This means building your own copy of the connector from source, and adding the file again when
+you upgrade. Prefer a codec server unless your codec exists only as Go code.
+
 Add a file to the `codec` package, such as `nexus-connector-shared/codec/mycodec.go`:
 
 ```go

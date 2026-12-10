@@ -6,11 +6,11 @@ the contract and run `make generate` from the repo root.
 
 | Language | Folder | Package |
 |---|---|---|
-| Go | [`go/kafkaapi`](go/kafkaapi) | `github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi` |
-| Python | [`python/kafkaapi`](python/kafkaapi) | `kafkaapi` |
-| TypeScript | [`typescript/kafkaapi`](typescript/kafkaapi) | `kafkaapi` |
-| Java | [`java/io/temporal/connectors/kafka`](java/io/temporal/connectors/kafka) | `io.temporal.connectors.kafka` |
-| C# | [`dotnet`](dotnet) | `Temporalio.Connectors.Kafka` |
+| Go | [`go/kafkaapi`](go/kafkaapi/kafkaapi.go) | `github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi` |
+| Python | [`python/kafkaapi`](python/kafkaapi/__init__.py) | `kafkaapi` |
+| TypeScript | [`typescript/kafkaapi`](typescript/kafkaapi/index.ts) | `kafkaapi` |
+| Java | [`java/io/temporal/connectors/kafka`](java/io/temporal/connectors/kafka/KafkaService.java) | `io.temporal.connectors.kafka` |
+| C# | [`dotnet`](dotnet/Services.cs) | `Temporalio.Connectors.Kafka` |
 
 To use one, import the Go package or copy its folder into your project; [Calling it through Nexus directly](../docs/calling-nexus.md) shows a call. They need at least the SDK versions in
 nexgen's [SDK requirements](https://github.com/temporalio/nexgen/tree/v0.2.13#sdk-requirements).

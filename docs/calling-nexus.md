@@ -16,7 +16,7 @@ plugin](calling-with-plugin.md) saves naming the endpoint each time.
 `write` can't set a key or headers, or write a tombstone (null value).
 
 The contract is [`clients/kafka.nexusrpc.yaml`](../clients/kafka.nexusrpc.yaml). Typed callers
-generated from it for Go, Python, TypeScript, Java and C# are in [`clients/`](../clients/).
+generated from it for Go, Python, TypeScript, Java and C# are in [`clients/`](../clients/README.md).
 
 Each message gets a `dedupe-id` header, the same on every retry of the write. Delivery is at least
 once: a retried write can leave a copy in the topic, and consumers that can't tolerate a duplicate
@@ -43,7 +43,7 @@ working example.
 
 ## Python
 
-With the generated client in [`clients/python/kafkaapi`](../clients/python/kafkaapi):
+With the generated client in [`clients/python/kafkaapi`](../clients/python/kafkaapi/__init__.py):
 
 ```python
 from kafkaapi import KafkaService, WriteInput
@@ -58,7 +58,7 @@ out = await client.execute_operation(
 
 ## TypeScript
 
-With the generated client in [`clients/typescript/kafkaapi`](../clients/typescript/kafkaapi):
+With the generated client in [`clients/typescript/kafkaapi`](../clients/typescript/kafkaapi/index.ts):
 
 ```ts
 import { kafkaService } from './kafkaapi';
@@ -70,7 +70,7 @@ const out = await client.executeOperation('write', { topic: 'orders', value: ord
 ## Java
 
 With the generated interface `KafkaService`, in package `io.temporal.connectors.kafka` in
-[`clients/java`](../clients/java):
+[`clients/java`](../clients/java/io/temporal/connectors/kafka/KafkaService.java):
 
 ```java
 KafkaService kafka = Workflow.newNexusServiceStub(KafkaService.class,
@@ -85,7 +85,7 @@ WriteOutput out = kafka.write(input);
 
 ## .NET
 
-With the generated C# client in [`clients/dotnet`](../clients/dotnet) (namespace
+With the generated C# client in [`clients/dotnet`](../clients/dotnet/Services.cs) (namespace
 `Temporalio.Connectors.Kafka`):
 
 ```csharp

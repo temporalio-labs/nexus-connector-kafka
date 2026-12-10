@@ -23,7 +23,7 @@ consumer group and starts one Nexus operation per message, through the consumer'
 Implement `KafkaMessageReceiver.receive`, a Nexus service you write in any Temporal SDK. Its input
 is `ReceiveInput`, one field, `value`: the message's value as a string (`""` for an empty or null
 value). Its output, `ReceiveOutput`, is empty. The schema is in
-[`clients/kafka.nexusrpc.yaml`](../clients/kafka.nexusrpc.yaml); generated types are in [`clients/`](../clients/).
+[`clients/kafka.nexusrpc.yaml`](../clients/kafka.nexusrpc.yaml); generated types are in [`clients/`](../clients/README.md).
 [`test/inboundreceiver/main.go`](../test/inboundreceiver/main.go) is a working Go example to copy.
 
 - **Back it with a workflow**, so the work is durable.

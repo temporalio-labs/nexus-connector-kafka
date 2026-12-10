@@ -3,9 +3,9 @@
 The demo below runs both programs against a local Temporal and Kafka. It is also a good place to get
 sample code:
 
-- [`test/inboundreceiver`](../test/inboundreceiver): a working receiver for the Inbound Connector,
+- [`test/inboundreceiver`](../test/inboundreceiver/main.go): a working receiver for the Inbound Connector,
   backed by a workflow and idempotent.
-- [`test/nexuscaller`](../test/nexuscaller): a working caller for the Outbound Connector, with the
+- [`test/nexuscaller`](../test/nexuscaller/workflows.go): a working caller for the Outbound Connector, with the
   calling plugin (`WriterWorkflow`) and through Nexus directly (`DirectWriterWorkflow`).
 - [`test/kafka/consumers.json`](../test/kafka/consumers.json): an Inbound Connector configuration
   with two consumers.
