@@ -7,7 +7,7 @@ full user-facing documentation; this file has what you need to act, and the mist
 |---|---|
 | [`docs/setup.md`](docs/setup.md) | Prerequisites, creating endpoints, running the programs, the setup page (`make configui`), and every environment variable (tables generated from the settings files). |
 | [`docs/testing.md`](docs/testing.md) | Demo walkthrough with a local dev server and Docker Kafka, unit tests. |
-| [`docs/clients.md`](docs/clients.md) | The contract, and generating typed clients for Go, Python, TypeScript, and Java. |
+| [`clients/`](clients/README.md) | The contract and the typed clients generated from it for Go, Python, TypeScript, Java and C#. |
 | [`docs/how-it-works.md`](docs/how-it-works.md) | Folders, the contract, the Outbound Connector and the Inbound Connector in depth, cost, possible future changes. |
 | [`docs/encryption.md`](docs/encryption.md) | Encrypting every payload with the user's codec (codec server or compiled in), what is and isn't encrypted, the encrypted demo. |
 | [`docs/troubleshooting.md`](docs/troubleshooting.md) | Problems by symptom: startup, stalled streams, dead letters, consumer groups, encryption, logs. |
@@ -67,8 +67,8 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    `value`: the message's value as a string, and nothing else (no topic, partition, offset, key,
    headers or timestamp), so the receiver needs to know nothing about Kafka. A null value (tombstone) or empty value arrives as `""`. A value that isn't valid
    UTF-8 is never sent: it goes to the dead-letter topic with the reason "not valid UTF-8". Its
-   output, `ReceiveOutput`, is empty. Schema in `kafka.nexusrpc.yaml`; Go types in
-   `generated/kafkaapi`. Back it with a workflow,
+   output, `ReceiveOutput`, is empty. Schema in `clients/kafka.nexusrpc.yaml`; Go types in
+   `clients/go/kafkaapi`. Back it with a workflow,
    so the work is durable and isn't bound by a synchronous handler's deadline (under 10 seconds).
    `test/inboundreceiver/main.go` is a working Go example to copy. One receiver can serve several
    consumers, but it can't tell which topic a message came from.
@@ -159,8 +159,8 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
      workflow.NexusOperationOptions{ScheduleToCloseTimeout: ...})`. `WriterWorkflow` in
      `test/nexuscaller/workflows.go` is the example. See `docs/calling-with-plugin.md`.
    - **Any language, through Nexus directly**: a Nexus client for `KafkaService` on that endpoint.
-     nexgen generates typed callers for Go (committed), Java, Python and TypeScript; .NET callers
-     write the types by hand. `DirectWriterWorkflow` is the Go example. See `docs/calling-nexus.md`.
+     Typed callers for Go, Python, TypeScript, Java and C# are committed in `clients/`.
+     `DirectWriterWorkflow` is the Go example. See `docs/calling-nexus.md`.
 
    The plugin doesn't touch codecs: with encryption, the caller's worker needs the same codec as
    the Outbound Connector. `write`
@@ -173,7 +173,7 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    The contract once took several messages per operation (`write`'s `messages`, `receive`'s
    `records`, the `PartlyWritten` error), and later took an optional `key` and `headers` and returned
    `{partition, offset}`. Those wire formats are gone: callers built against them must
-   regenerate from `kafka.nexusrpc.yaml` (`docs/clients.md`). `receive` later took a `Record` with
+   regenerate from `clients/kafka.nexusrpc.yaml` (`clients/README.md`). `receive` later took a `Record` with
    the message's Kafka metadata; receivers built against it must regenerate and take `ReceiveInput` (`{value}`).
 
 ## Encryption
@@ -361,8 +361,7 @@ receiver, and one Outbound Connector allowing two topics with the example caller
 make test              # go test -race; end-to-end tests need `temporal` on PATH (no Docker: Kafka is kfake)
 go test -short ./...   # skip the end-to-end (dev server) tests
 go test ./kafka -run TestGroupMember_CommitIsWhereTheGroupResumes -v
-make clients           # generate Go, Python, TypeScript and Java callers into .build/clients/ (not committed)
-make generate          # regenerate generated/kafkaapi from kafka.nexusrpc.yaml (downloads nexgen to .build/)
+make generate          # regenerate every language in clients/ from clients/kafka.nexusrpc.yaml (downloads nexgen to .build/)
 make docs              # regenerate docs/setup.md's tables of environment variables from the settings files
 make configui          # serve the setup page on http://localhost:8090
 make lint              # golangci-lint
@@ -374,8 +373,8 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 
 ### Rules for changes
 
-- The contract is `kafka.nexusrpc.yaml`. After editing it, run `make generate` and commit
-  `generated/kafkaapi`; never edit generated code by hand. Optional fields become pointers. nexgen
+- The contract is `clients/kafka.nexusrpc.yaml`. After editing it, run `make generate` and commit
+  `clients/`; never edit generated code by hand. Optional fields become pointers. nexgen
   only accepts object inputs, which is why `receive` takes `ReceiveInput{value}`, not a bare string.
 - `kafka/` has no Temporal imports; keep it that way. It returns sentinel errors
   (`ErrRejected`) that the Outbound Connector maps to a Nexus handler error. Both programs share it.

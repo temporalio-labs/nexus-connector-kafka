@@ -25,7 +25,7 @@ worker's namespace must be allowed to call it. Add the plugin to `worker.Options
 
 ```go
 import (
-    "github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+    "github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
     "github.com/temporalio/nexus-connector-kafka/kafka/outbound/kafkacaller"
 )
 

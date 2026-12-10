@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nexus-rpc/sdk-go/nexus"
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/temporalnexus"

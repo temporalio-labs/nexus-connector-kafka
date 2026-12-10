@@ -12,7 +12,7 @@ package nexuscaller
 import (
 	"time"
 
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/kafka/outbound/kafkacaller"
 	"go.temporal.io/sdk/workflow"
 )

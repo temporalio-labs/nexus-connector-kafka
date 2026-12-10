@@ -92,7 +92,7 @@ setups. Most of them can stay at their defaults: you need a handful of settings 
 
 **Usage and encryption**
 
-- [Typed clients](docs/clients.md): generating typed callers from the contract.
+- [Typed clients](clients/): generated callers for Go, Python, TypeScript, Java and C#.
 - [Encryption](docs/encryption.md): encrypting every payload with your codec.
 - [Troubleshooting](docs/troubleshooting.md): common problems and how to fix them.
 - [How it works](docs/how-it-works.md): guarantees and limits, the design and the code.

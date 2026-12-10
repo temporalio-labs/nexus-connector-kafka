@@ -118,7 +118,7 @@ linters:
             - "strings.Builder.*"
   exclusions:
     paths:
-      - ^generated
+      - ^clients
       - ^.git
     rules:
       - path-except: _test\.go

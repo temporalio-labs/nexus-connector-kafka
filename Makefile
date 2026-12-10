@@ -1,7 +1,7 @@
-.PHONY: generate clients build test lint fmt vet workflowcheck ci docs configui version
+.PHONY: generate build test lint fmt vet workflowcheck ci docs configui version
 
 # nexgen is downloaded from its GitHub release into .build/ the first time it is needed.
-NEXGEN_VERSION := 0.2.9
+NEXGEN_VERSION := 0.2.13
 NEXGEN_OS := $(if $(filter Darwin,$(shell uname -s)),apple-darwin,unknown-linux-gnu)
 NEXGEN_ARCH := $(if $(filter arm64 aarch64,$(shell uname -m)),aarch64,x86_64)
 NEXGEN := .build/nexgen-$(NEXGEN_VERSION)
@@ -11,19 +11,16 @@ $(NEXGEN):
 	curl --silent --show-error --fail --location https://github.com/temporalio/nexgen/releases/download/v$(NEXGEN_VERSION)/nexgen-v$(NEXGEN_VERSION)-$(NEXGEN_ARCH)-$(NEXGEN_OS).tar.gz | tar --extract --gzip --directory .build nexgen
 	mv .build/nexgen $@
 
+# Generates the typed clients in clients/ from the contract, in every language nexgen supports.
 # nexgen never deletes files, so a stale one from an earlier run would stay behind.
 generate: $(NEXGEN)
-	rm -rf generated/kafkaapi
-	$(NEXGEN) go kafka.nexusrpc.yaml --output generated/kafkaapi
-	gofmt -w generated/kafkaapi
-
-# Generates callers in every language nexgen supports, to show what they look like. Not committed.
-clients: $(NEXGEN)
-	rm -rf .build/clients
-	$(NEXGEN) go kafka.nexusrpc.yaml --output .build/clients/go/kafkaapi
-	$(NEXGEN) python kafka.nexusrpc.yaml --output .build/clients/python/kafkaapi
-	$(NEXGEN) typescript kafka.nexusrpc.yaml --output .build/clients/typescript/kafkaapi
-	$(NEXGEN) java kafka.nexusrpc.yaml --output .build/clients/java/kafkaapi --package-name com.example.kafkaapi
+	rm -rf clients/go clients/python clients/typescript clients/java clients/dotnet
+	$(NEXGEN) go clients/kafka.nexusrpc.yaml --output clients/go/kafkaapi
+	gofmt -w clients/go/kafkaapi
+	$(NEXGEN) python clients/kafka.nexusrpc.yaml --output clients/python/kafkaapi
+	$(NEXGEN) typescript clients/kafka.nexusrpc.yaml --output clients/typescript/kafkaapi
+	$(NEXGEN) java clients/kafka.nexusrpc.yaml --output clients/java/io/temporal/connectors/kafka --package-name io.temporal.connectors.kafka
+	$(NEXGEN) dotnet clients/kafka.nexusrpc.yaml --output clients/dotnet --namespace Temporalio.Connectors.Kafka
 
 # Regenerates docs/setup.md's tables of environment variables from setup/settings.go and
 # kafka/settings.go.

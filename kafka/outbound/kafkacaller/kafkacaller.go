@@ -16,7 +16,7 @@
 package kafkacaller
 
 import (
-	"github.com/temporalio/nexus-connector-kafka/generated/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/callplugin"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"

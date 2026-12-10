@@ -10,14 +10,13 @@ plugin](calling-with-plugin.md) saves naming the endpoint each time.
 |---|---|
 | Service | `KafkaService` |
 | Operation | `write` |
-| Input | `WriteInput`: `topic` (one in the Outbound Connector's `KAFKA_TOPICS`) and `value`, the message. In JSON, `value` is base64. |
+| Input | `WriteInput`: `topic` (one in the Outbound Connector's `KAFKA_TOPICS`) and `value`, the message. In JSON, `value` is standard, padded base64. |
 | Output | `WriteOutput`, empty. No error means the message was written. |
 
 `write` can't set a key or headers, or write a tombstone (null value).
 
-The contract is [`kafka.nexusrpc.yaml`](../kafka.nexusrpc.yaml). nexgen generates typed callers from
-it for Go (committed, in `generated/kafkaapi`), Java, Python and TypeScript: see
-[Typed clients](clients.md).
+The contract is [`clients/kafka.nexusrpc.yaml`](../clients/kafka.nexusrpc.yaml). Typed callers
+generated from it for Go, Python, TypeScript, Java and C# are in [`clients/`](../clients/).
 
 Each message gets a `dedupe-id` header, the same on every retry of the write. Delivery is at least
 once: a retried write can leave a copy in the topic, and consumers that can't tolerate a duplicate
@@ -44,7 +43,7 @@ working example.
 
 ## Python
 
-With the types nexgen generates into `kafkaapi`:
+With the generated client in [`clients/python/kafkaapi`](../clients/python/kafkaapi):
 
 ```python
 from kafkaapi import KafkaService, WriteInput
@@ -59,7 +58,7 @@ out = await client.execute_operation(
 
 ## TypeScript
 
-With the types nexgen generates into `kafkaapi`:
+With the generated client in [`clients/typescript/kafkaapi`](../clients/typescript/kafkaapi):
 
 ```ts
 import { kafkaService } from './kafkaapi';
@@ -70,7 +69,8 @@ const out = await client.executeOperation('write', { topic: 'orders', value: ord
 
 ## Java
 
-With the interface nexgen generates (`KafkaService`, here in `com.example.kafkaapi`):
+With the generated interface `KafkaService`, in package `io.temporal.connectors.kafka` in
+[`clients/java`](../clients/java):
 
 ```java
 KafkaService kafka = Workflow.newNexusServiceStub(KafkaService.class,
@@ -85,14 +85,13 @@ WriteOutput out = kafka.write(input);
 
 ## .NET
 
-nexgen doesn't generate .NET. Define records matching the contract's `WriteInput` (JSON names
-`topic` and `value`) and the empty `WriteOutput`, and call the operation by name:
+With the generated C# client in [`clients/dotnet`](../clients/dotnet) (namespace
+`Temporalio.Connectors.Kafka`):
 
 ```csharp
-var client = Workflow.CreateNexusWorkflowClient("KafkaService", "kafka-endpoint");
-var output = await client.ExecuteNexusOperationAsync<WriteOutput>(
-    "write",
-    new WriteInput("orders", value),
+var kafka = Workflow.CreateNexusWorkflowClient<IKafkaService>("kafka-endpoint");
+var output = await kafka.ExecuteNexusOperationAsync(
+    svc => svc.Write(new WriteInput { Topic = "orders", Value = order }),
     new() { ScheduleToCloseTimeout = TimeSpan.FromMinutes(15) });
 ```
 

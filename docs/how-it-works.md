@@ -21,9 +21,9 @@ walkthrough of the code.
 
 ## The contract
 
-[`kafka.nexusrpc.yaml`](../kafka.nexusrpc.yaml) defines `KafkaService.write`, which the Outbound
-Connector serves, and `KafkaMessageReceiver.receive`, which you implement for the Inbound Connector:
-see [Typed clients](clients.md#the-contract). A change to it changes the wire format, so callers and
+[`clients/kafka.nexusrpc.yaml`](../clients/kafka.nexusrpc.yaml) defines `KafkaService.write`, which the
+Outbound Connector serves, and `KafkaMessageReceiver.receive`, which you implement for the Inbound
+Connector; [`clients/`](../clients/) has the clients generated from it. A change to it changes the wire format, so callers and
 receivers must regenerate.
 
 ## The Inbound Connector
