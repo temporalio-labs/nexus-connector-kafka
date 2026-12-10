@@ -51,9 +51,10 @@ export interface WriteInput {
    */
   topic: string;
   /**
-   * The message to write
+   * The message's value as text, written to Kafka as its UTF-8 bytes; an empty string
+   * writes an empty value
    */
-  value: Uint8Array;
+  value: string;
 }
 
 /**
@@ -239,17 +240,14 @@ export const writeInputTransferTypeConverter = new class implements TransferType
       }
     }
   
-    let value: Uint8Array = undefined as unknown as Uint8Array;
+    let value: string = undefined as unknown as string;
     if (!Object.prototype.hasOwnProperty.call(raw, "value") || raw["value"] === null) {
       violations.push({ path: "value", reason: 'required' });
     } else {
       if (typeof raw["value"] !== 'string') {
         violations.push({ path: "value", reason: 'expected string' });
       } else {
-        const parsed = __nexgenDefinitions.base64ToBytes(raw["value"], "value", violations);
-        if (parsed !== undefined) {
-          value = parsed;
-        }
+        value = raw["value"];
       }
     }
   
@@ -291,13 +289,10 @@ export const writeInputTransferTypeConverter = new class implements TransferType
     if (value.value === undefined || value.value === null) {
       violations.push({ path: "value", reason: 'required' });
     } else {
-      const valueViolationCount = violations.length;
-      if (!(value.value instanceof Uint8Array)) {
-        violations.push({ path: "value", reason: 'expected bytes' });
+      if (!(typeof value.value === 'string')) {
+        violations.push({ path: "value", reason: 'expected string' });
       }
-      if (violations.length === valueViolationCount) {
-        out["value"] = __nexgenDefinitions.bytesToBase64(value.value);
-      }
+      out["value"] = value.value;
     }
     if (violations.length) {
       throw createPayloadValidationError(violations);

@@ -39,8 +39,7 @@ $defs:
         description: "The topic to write to. It must be one the Outbound Connector allows (KAFKA_TOPICS)"
       value:
         type: string
-        contentEncoding: base64
-        description: "The message to write"
+        description: "The message's value as text, written to Kafka as its UTF-8 bytes; an empty string writes an empty value"
     required: [topic, value]
     additionalProperties: false
 

@@ -78,7 +78,7 @@ naming the allowed topics. Callers with different access get separate Outbound C
 The caller's Temporal server gives the request a deadline (10 seconds by default); the write stops
 waiting for Kafka 1 second before it, so it can reply with the reason.
 
-**The message.** It has no key and one header, `dedupe-id: kafka-write-<Nexus request ID>`. The
+**The message.** Its value is `value`'s UTF-8 bytes. It has no key and one header, `dedupe-id: kafka-write-<Nexus request ID>`. The
 request ID is the same on every attempt, so consumers can drop duplicates. Writes go to the
 topic's partitions in turn.
 

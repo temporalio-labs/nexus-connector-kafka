@@ -9,9 +9,7 @@ import temporalio.converter
 
 from ._definitions import (
     Violation,
-    _format_base64,
     _member_path,
-    _parse_base64,
     _transfer_type_convertible,
 )
 
@@ -223,7 +221,7 @@ class _WriteInputTransferTypeConverter(
                 if len(topic_value_raw) < 1:
                     violations.append(Violation(path="topic", reason=f"must have length >= 1, got {len(topic_value_raw)}"))
 
-        value_value: bytes = typing.cast("typing.Any", None)
+        value_value: str = typing.cast("typing.Any", None)
         if "value" not in raw or raw["value"] is None:
             violations.append(Violation(path="value", reason="required"))
         else:
@@ -231,9 +229,7 @@ class _WriteInputTransferTypeConverter(
             if not isinstance(value_value_raw, str):
                 violations.append(Violation(path="value", reason="expected string"))
             else:
-                value_value_parsed = _parse_base64(value_value_raw, "value", violations)
-                if value_value_parsed is not None:
-                    value_value = value_value_parsed
+                value_value = value_value_raw
 
         for key in raw:
             if key != "topic" and key != "value":
@@ -266,11 +262,9 @@ class _WriteInputTransferTypeConverter(
         if value_value is None:
             violations.append(Violation(path="value", reason="required"))
         else:
-            value_violation_count = len(violations)
-            if not (isinstance(value_value, bytes)):
-                violations.append(Violation(path="value", reason="expected bytes"))
-            if len(violations) == value_violation_count:
-                out["value"] = _format_base64(value_value)
+            if not (isinstance(value_value, str)):
+                violations.append(Violation(path="value", reason="expected string"))
+            out["value"] = value_value
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return out
@@ -284,8 +278,10 @@ class WriteInput:
     topic: str
     """The topic to write to. It must be one the Outbound Connector allows (KAFKA_TOPICS)"""
 
-    value: bytes
-    """The message to write"""
+    value: str
+    """The message's value as text, written to Kafka as its UTF-8 bytes; an empty string
+    writes an empty value
+    """
 
 
 class _WriteOutputTransferTypeConverter(

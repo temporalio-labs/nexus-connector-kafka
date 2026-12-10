@@ -30,7 +30,7 @@ func writeValue(t *testing.T, w *topicWriter, requestID, value string, timeout t
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	start := time.Now()
-	_, err := w.write(ctx, requestID, kafkaapi.WriteInput{Topic: testenv.Topic, Value: []byte(value)})
+	_, err := w.write(ctx, requestID, kafkaapi.WriteInput{Topic: testenv.Topic, Value: value})
 	return time.Since(start), err
 }
 
@@ -62,6 +62,28 @@ func TestWrite_DedupeID(t *testing.T) {
 		dedupe[v] = string(r.Headers[0].Value)
 	}
 	require.Equal(t, map[string]string{"a": "kafka-write-req-1", "b": "kafka-write-req-1", "c": "kafka-write-req-2"}, dedupe)
+}
+
+// A write's value reaches Kafka as exactly its text's UTF-8 bytes, and an empty string as an empty
+// value.
+func TestWrite_ValueIsTheTextsUTF8Bytes(t *testing.T) {
+	cfg := testenv.Kafka(t)
+	writer, err := kafka.NewWriter(cfg)
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+	w := newTopicWriter(writer, []string{testenv.Topic})
+
+	want := [][]byte{{'a', 's', 'c', 'i', 'i'}, {'Z', 'o', 0xc3, 0xab}, {0xe2, 0x9c, 0x93}, {}}
+	for _, v := range want {
+		_, err := writeValue(t, w, "req", string(v), 10*time.Second)
+		require.NoError(t, err)
+	}
+
+	var got [][]byte
+	for _, r := range consume(t, cfg, len(want)) {
+		got = append(got, r.Value)
+	}
+	require.ElementsMatch(t, want, got)
 }
 
 // refusing is a Kafka that refuses every write with kafkaErr, and a topicWriter for it.
@@ -172,7 +194,7 @@ func TestWrite_TopicNotAllowed(t *testing.T) {
 	w := newTopicWriter(writer, []string{"orders", "billing"})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, err = w.write(ctx, "req", kafkaapi.WriteInput{Topic: "payroll", Value: []byte("a")})
+	_, err = w.write(ctx, "req", kafkaapi.WriteInput{Topic: "payroll", Value: "a"})
 	require.Error(t, err)
 
 	var he *nexus.HandlerError
@@ -194,11 +216,11 @@ func TestDecodeInput(t *testing.T) {
 		name, json, topic string
 		want              []string
 	}{
-		{"no topic", `{"value":"YQ=="}`, "", []string{"topic: required"}},
-		{"empty topic", `{"topic":"","value":"YQ=="}`, "", []string{"topic: must have length >= 1"}},
+		{"no topic", `{"value":"a"}`, "", []string{"topic: required"}},
+		{"empty topic", `{"topic":"","value":"a"}`, "", []string{"topic: must have length >= 1"}},
 		{"no value", `{"topic":"orders"}`, "orders", []string{"value: required"}},
-		{"value not base64", `{"topic":"orders","value":"not base64!"}`, "orders", []string{"value: must be base64-encoded"}},
-		{"unknown field", `{"topic":"orders","value":"YQ==","key":"k"}`, "orders", []string{"key: unknown field"}},
+		{"value not a string", `{"topic":"orders","value":[1]}`, "orders", []string{"value: expected string"}},
+		{"unknown field", `{"topic":"orders","value":"a","key":"k"}`, "orders", []string{"key: unknown field"}},
 		{"two problems", `{"value":1}`, "", []string{"topic: required", "value: expected string"}},
 		{"not JSON", `{"topic":`, "", []string{"not a JSON object"}},
 		{"not an object", `["orders"]`, "", []string{"not a JSON object"}},
@@ -217,15 +239,15 @@ func TestDecodeInput(t *testing.T) {
 		})
 	}
 
-	// A huge value that isn't base64 isn't quoted whole in the error.
-	_, err := decodeInput(rawJSON(`{"topic":"orders","value":"` + strings.Repeat("!", 1<<20) + `"}`))
+	// A huge unknown field's name isn't quoted whole in the error.
+	_, err := decodeInput(rawJSON(`{"topic":"orders","value":"a","` + strings.Repeat("k", 1<<20) + `":1}`))
 	require.Less(t, len(err.Error()), 1000)
 
-	payload, err := converter.GetDefaultDataConverter().ToPayload(kafkaapi.WriteInput{Topic: "orders", Value: []byte("a")})
+	payload, err := converter.GetDefaultDataConverter().ToPayload(kafkaapi.WriteInput{Topic: "orders", Value: "a"})
 	require.NoError(t, err)
 	in, err := decodeInput(converter.NewRawValue(payload))
 	require.NoError(t, err)
-	require.Equal(t, kafkaapi.WriteInput{Topic: "orders", Value: []byte("a")}, in)
+	require.Equal(t, kafkaapi.WriteInput{Topic: "orders", Value: "a"}, in)
 }
 
 // rawJSON is s as a JSON payload, as the operation receives it, without checking it is JSON.

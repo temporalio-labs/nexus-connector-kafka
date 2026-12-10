@@ -70,8 +70,8 @@ func (e *badInput) Error() string {
 	return "invalid write input: " + e.reason
 }
 
-// maxReasonLen caps each reason in a badInput, since the generated decoder quotes the whole value
-// when it isn't base64, and a value can be megabytes.
+// maxReasonLen caps each reason in a badInput, since the generated decoder quotes each unknown
+// field's name, and a name can be megabytes.
 const maxReasonLen = 200
 
 // decodeInput decodes raw, JSON, as a WriteInput. On error it returns a *badInput saying what was

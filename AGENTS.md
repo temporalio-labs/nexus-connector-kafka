@@ -165,7 +165,7 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    The plugin doesn't touch codecs: with encryption, the caller's worker needs the same codec as
    the Outbound Connector. `write`
    writes one message: it takes `{topic, value}` (both required; `topic` one in `KAFKA_TOPICS`;
-   `value` base64 in JSON) and returns an empty `WriteOutput`. The message has no key and gets one
+   `value` the message's value as text, written as its UTF-8 bytes) and returns an empty `WriteOutput`. The message has no key and gets one
    header, `dedupe-id`, that stays the same when the write is retried. Writes go to the topic's
    partitions in turn (round-robin), so they have no order. **Give the call a timeout** (`ScheduleToCloseTimeout`): the caller's Temporal server
    retries a failed write until it, and nothing else stops the retries.
@@ -175,6 +175,7 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    `{partition, offset}`. Those wire formats are gone: callers built against them must
    regenerate from `clients/kafka.nexusrpc.yaml` (`clients/README.md`). `receive` later took a `Record` with
    the message's Kafka metadata; receivers built against it must regenerate and take `ReceiveInput` (`{value}`).
+   `write`'s `value` was once base64 in JSON; callers built against it must regenerate.
 
 ## Encryption
 
@@ -288,7 +289,7 @@ failure didn't come from Kafka).
   allowlist is never shown to callers). Nothing was written.
 - **Bad input**: a `BAD_REQUEST` handler error, not retried, when the input isn't a valid
   `WriteInput` (message `invalid write input: ` and what was wrong, such as `topic: required` or
-  `value: must be base64-encoded`). Nothing was written.
+  `value: expected string`). Nothing was written.
 - **Refused for good**: a non-retryable `INTERNAL` handler error, with Kafka's message, when Kafka
   refused the message for good (such as one over the topic's `max.message.bytes`, which the broker
   checks after compression; the Outbound Connector doesn't check sizes itself: `MESSAGE_TOO_LARGE`, or
@@ -518,7 +519,7 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   activity or workflow. One worker on `NEXUS_TASK_QUEUE` (made by `nexushost`) serves the Nexus
   service; nothing is registered as an activity. It writes with a deadline `replyMargin` (1 second) before the Nexus
   request's, so it can reply with the reason.
-- `topicWriter.write` (`write.go`) writes `value` with no key and one header,
+- `topicWriter.write` (`write.go`) writes `value`'s UTF-8 bytes with no key and one header,
   `dedupe-id: kafka-write-<Nexus request ID>`, and returns the record as written, whose partition
   and offset only the log uses: the caller gets an empty `WriteOutput`.
   The caller's server stores the request ID with the operation, so it is the same on every attempt.

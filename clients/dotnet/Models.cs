@@ -444,9 +444,9 @@ namespace Temporalio.Connectors.Kafka
         public required string Topic { get; init; }
 
         /// <summary>
-        /// The message to write
+        /// The message's value as text, written to Kafka as its UTF-8 bytes; an empty string writes an empty value
         /// </summary>
-        public required byte[] Value { get; init; }
+        public required string Value { get; init; }
 
         /// <inheritdoc/>
         public bool Equals(WriteInput? other)
@@ -553,7 +553,7 @@ namespace Temporalio.Connectors.Kafka
                         parsedTopic = value0;
                     }
                 }
-                byte[]? parsedValue = null;
+                string? parsedValue = null;
                 if (!members.TryGetValue("value", out var nodeValue))
                 {
                     violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "value"), "required"));
@@ -570,11 +570,8 @@ namespace Temporalio.Connectors.Kafka
                     }
                     else
                     {
-                        var text0 = nodeValue.GetString()!;
-                        if (global::Temporalio.Connectors.Kafka.Base64Support.ParseBase64(text0, global::Temporalio.Connectors.Kafka.Violation.Join(path, "value"), violations) is { } bytes0)
-                        {
-                            parsedValue = bytes0;
-                        }
+                        var value0 = nodeValue.GetString()!;
+                        parsedValue = value0;
                     }
                 }
                 if (violations.Count > start)
@@ -621,7 +618,7 @@ namespace Temporalio.Connectors.Kafka
                 if (value.Value is { } memberValue)
                 {
                     writer.WritePropertyName("value");
-                    writer.WriteStringValue(global::Temporalio.Connectors.Kafka.Base64Support.FormatBase64(memberValue));
+                    writer.WriteStringValue(memberValue);
                 }
                 writer.WriteEndObject();
             }

@@ -63,8 +63,9 @@ What to know before you start:
 - **Every message costs at least one Temporal Action**, in either direction.
 - **Authentication:** TLS, a username and password (SCRAM or PLAIN), and client certificates (mTLS)
   are supported. AWS IAM, OAuth and Kerberos are not yet supported.
-- **Topics are named one by one** (no wildcards), and **message values must be UTF-8 text**: other
-  values go to the dead-letter topic.
+- **Topics are named one by one** (no wildcards), and **message values are UTF-8 text in both
+  directions**: `write` takes text and writes its UTF-8 bytes, and a value read that isn't UTF-8
+  goes to the dead-letter topic. Binary (base64) values are not yet supported.
 
 ## Documentation
 

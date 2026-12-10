@@ -37,9 +37,9 @@ func (e *topicNotAllowed) Error() string {
 	return fmt.Sprintf("topic %q isn't one this Outbound Connector writes to", e.topic)
 }
 
-// write writes in.Value to in.Topic, once, if the topic is allowed, and returns the record as
-// written, with where Kafka put it, for the log. The message has no key, so the writer spreads
-// writes over the topic's partitions in turn, and one header,
+// write writes in.Value, as its UTF-8 bytes, to in.Topic, once, if the topic is allowed, and
+// returns the record as written, with where Kafka put it, for the log. The message has no key, so
+// the writer spreads writes over the topic's partitions in turn, and one header,
 // dedupe-id: kafka-write-<requestID>, built from the Nexus request ID, which is the same on every
 // attempt of one operation.
 func (w *topicWriter) write(ctx context.Context, requestID string, in kafkaapi.WriteInput) (*kgo.Record, error) {
@@ -47,7 +47,7 @@ func (w *topicWriter) write(ctx context.Context, requestID string, in kafkaapi.W
 		return nil, &topicNotAllowed{topic: in.Topic}
 	}
 	dedupe := kgo.RecordHeader{Key: DedupeHeader, Value: []byte("kafka-write-" + requestID)}
-	rec := kafka.ToKafkaRecord(in.Topic, nil, in.Value, nil, dedupe)
+	rec := kafka.ToKafkaRecord(in.Topic, nil, []byte(in.Value), nil, dedupe)
 	if err := w.writer.Write(ctx, rec); err != nil {
 		return nil, err
 	}

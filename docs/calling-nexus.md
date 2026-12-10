@@ -10,7 +10,7 @@ plugin](calling-with-plugin.md) saves naming the endpoint each time.
 |---|---|
 | Service | `KafkaService` |
 | Operation | `write` |
-| Input | `WriteInput`: `topic` (one in the Outbound Connector's `KAFKA_TOPICS`) and `value`, the message. In JSON, `value` is standard, padded base64. |
+| Input | `WriteInput`: `topic` (one in the Outbound Connector's `KAFKA_TOPICS`) and `value`, the message's value as text, written as its UTF-8 bytes. |
 | Output | `WriteOutput`, empty. No error means the message was written. |
 
 `write` can't set a key or headers, or write a tombstone (null value).

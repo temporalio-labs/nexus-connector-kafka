@@ -47,14 +47,14 @@ var writeOptions = workflow.NexusOperationOptions{ScheduleToCloseTimeout: 15 * t
 // worker's kafkacaller.Plugin holds. It runs once and finishes:
 // one write operation for the message.
 func WriterWorkflow(ctx workflow.Context, in WriterInput) (kafkaapi.WriteOutput, error) {
-	return kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: in.Topic, Value: []byte(in.Message)}, writeOptions)
+	return kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: in.Topic, Value: in.Message}, writeOptions)
 }
 
 // DirectWriterWorkflow is WriterWorkflow without the calling plugin: it calls the write operation
 // with a Nexus client on in.Endpoint, as a caller in any language would.
 func DirectWriterWorkflow(ctx workflow.Context, in WriterInput) (kafkaapi.WriteOutput, error) {
 	kafkaService := workflow.NewNexusClient(in.Endpoint, kafkaapi.KafkaService.ServiceName)
-	write := kafkaapi.WriteInput{Topic: in.Topic, Value: []byte(in.Message)}
+	write := kafkaapi.WriteInput{Topic: in.Topic, Value: in.Message}
 	var out kafkaapi.WriteOutput
 	err := kafkaService.ExecuteOperation(ctx, kafkaapi.KafkaService.Write, write, writeOptions).Get(ctx, &out)
 	return out, err

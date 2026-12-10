@@ -164,10 +164,11 @@ func requireFinalWriteError(t *testing.T, err error, handlerType nexus.HandlerEr
 }
 
 // A caller in another namespace writes messages through the Outbound Connector, and they reach the
-// topic with no key and one header, a dedupe-id from its write's Nexus request ID.
+// topic as exactly the text's UTF-8 bytes, with no key and one header, a dedupe-id from its write's
+// Nexus request ID.
 func TestEndToEnd_Write(t *testing.T) {
 	h := start(t)
-	msgs := []string{"m0", "m1", "m2"}
+	msgs := []string{"m0", `{"name": "Zoë"}`, "日本語 ✓"}
 	h.write(t, msgs...)
 
 	recs := consume(t, h.kafkaCfg, 3)
@@ -205,7 +206,7 @@ func TestEndToEnd_Refused(t *testing.T) {
 	cfg, refused := testenv.Refusing(t, func(int32) bool { return true }, kerr.TopicAuthorizationFailed)
 	h.serve(t, nexuscaller.Endpoint, testTaskQueue, cfg)
 
-	in := kafkaapi.WriteInput{Topic: testenv.Topic, Value: []byte("m")}
+	in := kafkaapi.WriteInput{Topic: testenv.Topic, Value: "m"}
 	run, err := h.test.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{TaskQueue: nexuscaller.TaskQueue},
 		writeWithin, nexuscaller.Endpoint, in, time.Minute)
 	require.NoError(t, err)
@@ -225,7 +226,7 @@ func TestEndToEnd_RetriedUntilCallerTimeout(t *testing.T) {
 	unreachable.Brokers = []string{"127.0.0.1:1"} // nothing listens on port 1
 	h.serve(t, nexuscaller.Endpoint, testTaskQueue, unreachable)
 
-	in := kafkaapi.WriteInput{Topic: testenv.Topic, Value: []byte("m")}
+	in := kafkaapi.WriteInput{Topic: testenv.Topic, Value: "m"}
 	run, err := h.test.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{TaskQueue: nexuscaller.TaskQueue},
 		writeWithin, nexuscaller.Endpoint, in, 25*time.Second)
 	require.NoError(t, err)
@@ -259,7 +260,7 @@ func TestEndToEnd_RetriableKafkaErrorIsNamed(t *testing.T) {
 	testenv.Endpoint(t, h.connector, nexuscaller.Endpoint, testenv.ConnectorNamespace, testTaskQueue)
 	runWorker(t, h.connector, testTaskQueue, cfg, slog.New(slog.NewTextHandler(&logs, nil)), testenv.Topic)
 
-	in := kafkaapi.WriteInput{Topic: testenv.Topic, Value: []byte("m")}
+	in := kafkaapi.WriteInput{Topic: testenv.Topic, Value: "m"}
 	run, err := h.test.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{TaskQueue: nexuscaller.TaskQueue},
 		writeWithin, nexuscaller.Endpoint, in, time.Minute)
 	require.NoError(t, err)
@@ -303,13 +304,13 @@ func (b *lockedBuffer) String() string {
 // was wrong, with a WriteError detail, and writes nothing.
 func TestEndToEnd_BadInput(t *testing.T) {
 	h := start(t)
-	input := map[string]any{"topic": testenv.Topic, "value": "not base64!"}
+	input := map[string]any{"topic": testenv.Topic, "value": 1}
 	run, err := h.test.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{TaskQueue: nexuscaller.TaskQueue},
 		writeRawWithin, nexuscaller.Endpoint, input, time.Minute)
 	require.NoError(t, err)
 	err = run.Get(context.Background(), nil)
 	requireFinalWriteError(t, err, nexus.HandlerErrorTypeBadRequest, kafkaapi.WriteError{Topic: testenv.Topic})
-	require.Contains(t, err.Error(), "value: must be base64-encoded")
+	require.Contains(t, err.Error(), "value: expected string")
 }
 
 // One Outbound Connector allows two topics behind one endpoint, and each write lands in the topic
@@ -328,7 +329,7 @@ func TestEndToEnd_TwoTopics(t *testing.T) {
 // it does allow.
 func TestEndToEnd_TopicNotAllowed(t *testing.T) {
 	h := start(t)
-	in := kafkaapi.WriteInput{Topic: testenv.DeadLetterTopic, Value: []byte("a")}
+	in := kafkaapi.WriteInput{Topic: testenv.DeadLetterTopic, Value: "a"}
 	run, err := h.test.ExecuteWorkflow(context.Background(), client.StartWorkflowOptions{TaskQueue: nexuscaller.TaskQueue},
 		writeWithin, nexuscaller.Endpoint, in, time.Minute)
 	require.NoError(t, err)

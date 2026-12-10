@@ -4,14 +4,11 @@ package kafkaapi
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"go.temporal.io/sdk/temporal"
 	"math"
 	"reflect"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -329,61 +326,3 @@ func marshalField(out map[string]json.RawMessage, key string, v any, errs *[]Vio
 	}
 	out[key] = b
 }
-
-// decodeBase64 validates the wire string against the pinned canonical base64
-// regex, then decodes it via the standard (padded) alphabet into bytes.
-func decodeBase64(path, s string, re *regexp.Regexp, errs *[]Violation) ([]byte, bool) {
-	if !re.MatchString(s) {
-		*errs = append(*errs, Violation{path, fmt.Sprintf("must be base64-encoded, got %q", s)})
-		return nil, false
-	}
-	b, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
-		*errs = append(*errs, Violation{path, fmt.Sprintf("must be base64-encoded, got %q", s)})
-		return nil, false
-	}
-	return b, true
-}
-
-// encodeBase64 re-encodes bytes to canonical padded standard base64.
-func encodeBase64(b []byte) string {
-	return base64.StdEncoding.EncodeToString(b)
-}
-
-// decodeBase64URL validates the wire string against the pinned canonical
-// (unpadded) base64url regex, then decodes it via the URL-safe alphabet.
-func decodeBase64URL(path, s string, re *regexp.Regexp, errs *[]Violation) ([]byte, bool) {
-	if !re.MatchString(s) {
-		*errs = append(*errs, Violation{path, fmt.Sprintf("must be base64url-encoded, got %q", s)})
-		return nil, false
-	}
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil {
-		*errs = append(*errs, Violation{path, fmt.Sprintf("must be base64url-encoded, got %q", s)})
-		return nil, false
-	}
-	return b, true
-}
-
-// encodeBase64URL re-encodes bytes to canonical unpadded URL-safe base64.
-func encodeBase64URL(b []byte) string {
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func mustDecodeBase64(s string) []byte {
-	b, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-func mustDecodeBase64URL(s string) []byte {
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
-var _nexgenJsonSchemaBase64ContentEncoding = regexp.MustCompile("^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$")

@@ -36,7 +36,7 @@ func TestWrite_WithPlugin(t *testing.T) {
 	env.SetWorkerOptions(worker.Options{Plugins: []worker.Plugin{Plugin("kafka-endpoint")}})
 	var got kafkaapi.WriteInput
 	env.RegisterNexusService(fakeService(&got))
-	in := kafkaapi.WriteInput{Topic: "orders", Value: []byte("m")}
+	in := kafkaapi.WriteInput{Topic: "orders", Value: "m"}
 	env.ExecuteWorkflow(writeWorkflow, in)
 	require.NoError(t, env.GetWorkflowError())
 	require.Equal(t, in, got)
@@ -47,7 +47,7 @@ func TestWrite_WithoutPlugin(t *testing.T) {
 	var s testsuite.WorkflowTestSuite
 	env := s.NewTestWorkflowEnvironment()
 	env.RegisterNexusService(fakeService(new(kafkaapi.WriteInput)))
-	env.ExecuteWorkflow(writeWorkflow, kafkaapi.WriteInput{Topic: "orders", Value: []byte("m")})
+	env.ExecuteWorkflow(writeWorkflow, kafkaapi.WriteInput{Topic: "orders", Value: "m"})
 	require.ErrorContains(t, env.GetWorkflowError(), "no Nexus endpoint for KafkaService: add the connector's calling plugin")
 }
 

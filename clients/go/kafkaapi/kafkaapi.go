@@ -221,8 +221,9 @@ type WriteInput struct {
 	// Topic The topic to write to. It must be one the Outbound Connector allows
 	// (KAFKA_TOPICS)
 	Topic string `json:"topic"`
-	// Value The message to write
-	Value []byte `json:"value"`
+	// Value The message's value as text, written to Kafka as its UTF-8 bytes; an empty
+	// string writes an empty value
+	Value string `json:"value"`
 }
 
 // Validate checks m against every constraint and returns a PayloadValidationError
@@ -266,10 +267,8 @@ func (m *WriteInput) UnmarshalJSON(data []byte) error {
 			errs = append(errs, Violation{"topic", fmt.Sprintf("must have length >= 1, got %d", n)})
 		}
 	}
-	if s, ok := parseStringField(get("value"), "value", true, false, &errs); ok {
-		if v, ok := decodeBase64("value", s, _nexgenJsonSchemaBase64ContentEncoding, &errs); ok {
-			m.Value = v
-		}
+	if v, ok := parseStringField(get("value"), "value", true, false, &errs); ok {
+		m.Value = v
 	}
 	if len(errs) > 0 {
 		return newPayloadValidationError(errs)
@@ -284,7 +283,7 @@ func (m WriteInput) MarshalJSON() ([]byte, error) {
 	addViolations(&errs, m.Validate())
 	out := map[string]json.RawMessage{}
 	marshalField(out, "topic", m.Topic, &errs)
-	marshalField(out, "value", encodeBase64(m.Value), &errs)
+	marshalField(out, "value", m.Value, &errs)
 	if len(errs) > 0 {
 		return nil, newPayloadValidationError(errs)
 	}

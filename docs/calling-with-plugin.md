@@ -29,7 +29,7 @@ import (
     "github.com/temporalio/nexus-connector-kafka/kafka/outbound/kafkacaller"
 )
 
-func OrderWorkflow(ctx workflow.Context, order []byte) error {
+func OrderWorkflow(ctx workflow.Context, order string) error {
     _, err := kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: "orders", Value: order},
         workflow.NexusOperationOptions{ScheduleToCloseTimeout: 15 * time.Minute})
     return err

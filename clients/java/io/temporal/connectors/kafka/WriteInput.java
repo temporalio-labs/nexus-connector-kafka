@@ -25,9 +25,9 @@ import org.jspecify.annotations.Nullable;
 @JsonDeserialize(using = WriteInput.Deserializer.class)
 public final class WriteInput {
     private final String topic;
-    private final byte[] value;
+    private final String value;
 
-    public WriteInput(String topic, byte[] value) {
+    public WriteInput(String topic, String value) {
         this.topic = topic;
         this.value = value;
     }
@@ -41,9 +41,10 @@ public final class WriteInput {
     }
 
     /**
-     * The message to write
+     * The message's value as text, written to Kafka as its UTF-8 bytes; an empty string
+     * writes an empty value
      */
-    public byte[] getValue() {
+    public String getValue() {
         return value;
     }
 
@@ -57,19 +58,19 @@ public final class WriteInput {
         }
         WriteInput that = (WriteInput) other;
         return Objects.equals(this.topic, that.topic)
-            && java.util.Arrays.equals(this.value, that.value);
+            && Objects.equals(this.value, that.value);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(topic, java.util.Arrays.hashCode(value));
+        return Objects.hash(topic, value);
     }
 
     @Override
     public String toString() {
         return "WriteInput{"
             + "topic=" + topic
-            + ", value=" + java.util.Arrays.toString(value)
+            + ", value=" + value
             + "}";
     }
 
@@ -100,7 +101,7 @@ public final class WriteInput {
                 gen.writeStringField("topic", value.topic);
             }
             if (value.value != null) {
-                gen.writeStringField("value", Base64Support.formatBase64(value.value));
+                gen.writeStringField("value", value.value);
             }
             gen.writeEndObject();
             pending.serialize(target);
@@ -148,7 +149,7 @@ public final class WriteInput {
                     }
                 }
             }
-            byte[] value = null;
+            String value = null;
             {
                 JsonNode field = node.get("value");
                 if (field == null) {
@@ -159,7 +160,7 @@ public final class WriteInput {
                     if (!field.isTextual()) {
                         violations.add(new Violation("value", "expected string"));
                     } else {
-                        value = Base64Support.parseBase64(field.textValue(), "value", violations);
+                        value = field.textValue();
                     }
                 }
             }
