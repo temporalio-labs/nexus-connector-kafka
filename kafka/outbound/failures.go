@@ -37,10 +37,11 @@ func newFailureReport(logger *slog.Logger) *failureReport {
 	return &failureReport{logger: logger, now: time.Now, topics: map[string]*topicFailures{}}
 }
 
-// failed records a failed write to topic: err, which handlerError made he.
+// failed records a failed write to topic: err, which handlerError made he. A final failure can name
+// any topic a caller sent, so its log line clips it (truncate).
 func (r *failureReport) failed(topic string, err error, he *nexus.HandlerError) {
 	if !he.Retryable() {
-		r.logger.Error("Write failed for good; it won't be retried", "topic", topic,
+		r.logger.Error("Write failed for good; it won't be retried", "topic", truncate(topic),
 			"kafkaError", kafkaErrorCode(err), "retryable", false, "handlerError", string(he.Type), "error", err)
 		return
 	}

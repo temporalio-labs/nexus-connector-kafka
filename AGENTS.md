@@ -20,7 +20,7 @@ Connector and the Outbound Connector.
 
 | Program | Use it to | How it reaches Temporal |
 |---|---|---|
-| `inbound/` | Move every message from one or more topics into Temporal as it arrives. | For each consumer (a topic and its endpoint, in JSON), joins a Kafka consumer group and starts one standalone Nexus operation per message, one message at a time, through the consumer's Nexus endpoint, on a service you implement: `KafkaMessageReceiver.receive`, whose input is `{value}`: the message's value as a string. One-way: it never receives results. |
+| `inbound/` | Move every message from one or more topics into Temporal as it arrives. | For each consumer (a topic and its endpoint, in JSON), joins a Kafka consumer group and starts one standalone Nexus operation per message, one message at a time, through the consumer's Nexus endpoint, on a service you implement: `KafkaMessageReceiver.receive`, whose input is the message's value: `{value}`, a string, or with the consumer's `byteValues`, `{valueBytes}`, bytes. One-way: it never receives results. |
 | `outbound/` | Let workflows write to Kafka. | Serves `KafkaService.write` as a Nexus operation behind a Nexus endpoint. Workflows call it, naming a topic on its allowlist (`KAFKA_TOPICS`): from Go with the calling plugin (`kafkacaller`), or from any language through Nexus directly. Its code is the `kafka/outbound` package; `outbound/main.go` only calls `nexushost.Main(outbound.Connector{})`. |
 
 Choose by the user's need. To consume a topic, use the Inbound Connector: the Outbound Connector
@@ -63,11 +63,13 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
 ## Run the Inbound Connector
 
 1. **Implement the receiver.** `KafkaMessageReceiver.receive` is a Nexus service the user writes,
-   in any Temporal SDK with Nexus handlers. Its input is `ReceiveInput`, an object with one field,
-   `value`: the message's value as a string, and nothing else (no topic, partition, offset, key,
-   headers or timestamp), so the receiver needs to know nothing about Kafka. A null value (tombstone) or empty value arrives as `""`. A value that isn't valid
-   UTF-8 is never sent: it goes to the dead-letter topic with the reason "not valid UTF-8". Its
-   output, `ReceiveOutput`, is empty. Schema in `clients/kafka.nexusrpc.yaml`; Go types in
+   in any Temporal SDK with Nexus handlers. Its input is `ReceiveInput`, the message's value and
+   nothing else (no topic, partition, offset, key, headers or timestamp), so the receiver needs to
+   know nothing about Kafka. It holds exactly one field: `value`, the value as a string, or, when the
+   consumer sets `byteValues` to `true`, `valueBytes`, its bytes (base64 in JSON; `[]byte` in Go,
+   where `value` is a `*string`). A null value (tombstone) or empty value arrives as `""` in either.
+   Without `byteValues`, a value that isn't valid UTF-8 is never sent: it goes to the dead-letter
+   topic with the reason "not valid UTF-8". Its output, `ReceiveOutput`, is empty. Schema in `clients/kafka.nexusrpc.yaml`; Go types in
    `clients/go/kafkaapi`. Back it with a workflow,
    so the work is durable and isn't bound by a synchronous handler's deadline (under 10 seconds).
    `test/inboundreceiver/main.go` is a working Go example to copy. One receiver can serve several
@@ -105,7 +107,7 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    Fields (built-in default): `topic`, `endpoint`, `group` (required, consumers only: the consumer
    group, used as is), `service` and `operation` (required, on the consumer or in `defaults`; the
    names the docs use are `KafkaMessageReceiver` and `receive`), `startFrom` (`oldest` or `newest`), `deadLetterTopic`, `deleteDeadLetters`
-   (`false`), `operationTimeout` (`"24h"`, at least `"1s"`). Strict: unknown keys, and a key set twice
+   (`false`), `byteValues` (`false`; `true` delivers `valueBytes`), `operationTimeout` (`"24h"`, at least `"1s"`). Strict: unknown keys, and a key set twice
    in one object, are errors. `""` or `null` is the same as
    leaving a field out. On a consumer, `deadLetterTopic` or `deleteDeadLetters` replaces the other
    from `defaults`. No two consumers may share a topic or a consumer group. `docs/setup.md#inbound-consumers`
@@ -164,8 +166,10 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
 
    The plugin doesn't touch codecs: with encryption, the caller's worker needs the same codec as
    the Outbound Connector. `write`
-   writes one message: it takes `{topic, value}` (both required; `topic` one in `KAFKA_TOPICS`;
-   `value` the message's value as text, written as its UTF-8 bytes) and returns an empty `WriteOutput`. The message has no key and gets one
+   writes one message: it takes `topic` (required; one in `KAFKA_TOPICS`) and exactly one of
+   `value`, the message's value as text, written as its UTF-8 bytes (`""` writes an empty value), or
+   `valueBytes`, its bytes (base64 in JSON), written as they are; it returns an empty `WriteOutput`. In
+   Go, `Value` is a `*string` and `ValueBytes` a `[]byte` (nil means unset). The message has no key and gets one
    header, `dedupe-id`, that stays the same when the write is retried. Writes go to the topic's
    partitions in turn (round-robin), so they have no order. **Give the call a timeout** (`ScheduleToCloseTimeout`): the caller's Temporal server
    retries a failed write until it, and nothing else stops the retries.
@@ -174,8 +178,9 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    `records`, the `PartlyWritten` error), and later took an optional `key` and `headers` and returned
    `{partition, offset}`. Those wire formats are gone: callers built against them must
    regenerate from `clients/kafka.nexusrpc.yaml` (`clients/README.md`). `receive` later took a `Record` with
-   the message's Kafka metadata; receivers built against it must regenerate and take `ReceiveInput` (`{value}`).
-   `write`'s `value` was once base64 in JSON; callers built against it must regenerate.
+   the message's Kafka metadata; receivers built against it must regenerate and take `ReceiveInput`.
+   `write`'s `value` was once base64 in JSON; callers built against it must regenerate. Receivers
+   generated before `valueBytes` require `value`, so they refuse a `byteValues` consumer's input.
 
 ## Encryption
 
@@ -196,7 +201,7 @@ encrypted, and the demo (`DEMO_ENCRYPTION_KEY`, `go run ./nexus-connector-shared
   operation per message, and each `write` writes one. There is no rate limit: the Inbound
   Connector sends as fast as it reads.
 - **The Inbound Connector won't dead-letter on outages.** Only messages whose value isn't valid
-  UTF-8, or that are too large for an operation's input, go to the dead-letter topic. Every other error, such as Temporal unreachable or
+  UTF-8 (unless the consumer sets `byteValues`), or that are too large for an operation's input, go to the dead-letter topic. Every other error, such as Temporal unreachable or
   an endpoint that doesn't exist, is retried forever, and the stream waits: one message at a time,
   so that message holds up every partition its consumer has in that process. Read the Inbound
   Connector's log, not the dead-letter topic, to diagnose a stalled stream.
@@ -279,17 +284,19 @@ caller's Temporal server gives a deadline (10 seconds by default, server dynamic
 `component.nexusoperations.request.timeout`). The write stops waiting for Kafka 1 second before it,
 to reply with the reason.
 
-Every error is a Nexus handler error with one of Temporal's own handler error types; there is no
-error type of the connector's own. Its cause is an `ApplicationError` with an empty type and always
-one detail, a `kafkaapi.WriteError`: `topic`, and `kafkaError`, Kafka's error code (empty when the
-failure didn't come from Kafka).
+Every error is a Nexus handler error with one of Temporal's own handler error types. Its cause is
+an `ApplicationError` with a type (one of `kafkacaller.ErrorType*`) and always one detail, a
+`kafkaapi.WriteError`: `topic`, and `kafkaError`, Kafka's error code (empty when the failure
+didn't come from Kafka).
 
 - **Topic not allowed**: a `BAD_REQUEST` handler error, not retried, when the write named a topic
   not in `KAFKA_TOPICS` (message `topic "x" isn't one this Outbound Connector writes to`; the
   allowlist is never shown to callers). Nothing was written.
 - **Bad input**: a `BAD_REQUEST` handler error, not retried, when the input isn't a valid
-  `WriteInput` (message `invalid write input: ` and what was wrong, such as `topic: required` or
-  `value: expected string`). Nothing was written.
+  `WriteInput` (message `invalid write input: ` and what was wrong, such as `topic: required`,
+  `value: expected string`, `value or valueBytes: required`, `value and valueBytes: set only one`,
+  `topic is set twice`, `valueBytes: must be base64-encoded`, or `not valid UTF-8 (an invalid byte,
+  or an unpaired surrogate escape such as \ud800): send bytes as valueBytes`). Nothing was written.
 - **Refused for good**: a non-retryable `INTERNAL` handler error, with Kafka's message, when Kafka
   refused the message for good (such as one over the topic's `max.message.bytes`, which the broker
   checks after compression; the Outbound Connector doesn't check sizes itself: `MESSAGE_TOO_LARGE`, or
@@ -297,7 +304,7 @@ failure didn't come from Kafka).
 
   ```go
   var appErr *temporal.ApplicationError
-  if errors.As(err, &appErr) && appErr.NonRetryable() {
+  if errors.As(err, &appErr) && appErr.Type() == kafkacaller.ErrorTypeKafkaRejected {
       var details kafkaapi.WriteError
       _ = appErr.Details(&details)
       // the message wasn't written; details.KafkaError is Kafka's code, such as MESSAGE_TOO_LARGE
@@ -469,17 +476,19 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   while the other readers keep running. Each reader closes its member before `runReaders` returns.
   `run` stops its `reportStatus` before returning, since `use` then swaps the member.
 - `reader.run` loops: `Next`, then `deliver`, then `Commit`, one message at a time.
-  - `deliver` starts one operation whose input is `ReceiveInput{Value: string(value)}`, with the
-    summary `Kafka <topic>/<partition>/<offset>`. A value that isn't valid UTF-8 goes to
-    `deadLetter` with `errNotUTF8` instead, never sent.
+  - `deliver` starts one operation whose input is `ReceiveInput{Value: &text}`, or, with the
+    consumer's `byteValues` (`reader.byteValues`), `ReceiveInput{ValueBytes: value}` (never nil:
+    `Record.Value` is empty for a tombstone, so it is sent as `""`), with the summary
+    `Kafka <topic>/<partition>/<offset>`. Without `byteValues`, a value that isn't valid UTF-8 goes
+    to `deadLetter` with `errNotUTF8` instead, never sent.
   - `Commit` uses a context that survives shutdown.
 - `reader` sends each operation through a `nexussend.Sender` built by `newSender` in `main.go`:
   `Retrying` around `checkedSender` (`send.go`) around `Nexus`, one per consumer. There is no rate
   limit. `checkedSender` encodes each input with the client's data converter (codec included) and
-  refuses one over `maxInputSize` (4 MiB, gRPC's limit on the server) as `ErrTooLarge` without
+  refuses one over `maxInputSize` (2 MiB less 64 KiB, leaving the receiver room) as `ErrTooLarge` without
   sending it, and says `can't reach Temporal` for `Unavailable` and deadline errors.
 - Only two things go to the dead-letter topic: a message whose value isn't valid UTF-8
-  (`errNotUTF8`, checked before sending), and a message whose start the server refuses with an
+  (`errNotUTF8`, checked before sending, unless `byteValues`), and a message whose start the server refuses with an
   `InvalidArgument` saying the input exceeds the size limit, or that gRPC refuses as larger than its
   message limit (`ResourceExhausted` with no cause, "message larger than max" or "message after
   decompression larger than max", as a serviceerror or a plain gRPC status), which comes first for
@@ -519,7 +528,7 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   activity or workflow. One worker on `NEXUS_TASK_QUEUE` (made by `nexushost`) serves the Nexus
   service; nothing is registered as an activity. It writes with a deadline `replyMargin` (1 second) before the Nexus
   request's, so it can reply with the reason.
-- `topicWriter.write` (`write.go`) writes `value`'s UTF-8 bytes with no key and one header,
+- `topicWriter.write` (`write.go`) writes `value`'s UTF-8 bytes, or `valueBytes`'s bytes, with no key and one header,
   `dedupe-id: kafka-write-<Nexus request ID>`, and returns the record as written, whose partition
   and offset only the log uses: the caller gets an empty `WriteOutput`.
   The caller's server stores the request ID with the operation, so it is the same on every attempt.
@@ -543,7 +552,10 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
     one-at-a-time write on one partition.
 - `newService` (`service.go`) takes the input as a `converter.RawValue` and `decodeInput` decodes
   it, so bad input is a `badInput` (`BAD_REQUEST`) naming each field's problem (the generated
-  decoder's violations), not the SDK's bare `cannot deserialize operation input`. It passes every
+  decoder's violations), not the SDK's bare `cannot deserialize operation input`. It also requires
+  exactly one of `value` and `valueBytes`, which the contract can't (nexgen 0.2.13 refuses a
+  `oneOf` of `required` lists beside `properties`); a decoded empty `valueBytes` is empty bytes,
+  not nil, so nil means unset. It passes every
   failed write to the instance's `failureReport` (`failures.go`, on `slog`): ERROR at once if
   final; retryable ones counted per topic and logged as one WARN at most every
   `failureReportInterval` (1 minute), the first at once, the rest by `flush`, which `run` calls
@@ -551,7 +563,7 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   ERROR (`Handler returned error while processing Nexus task`), through the worker's logger.
 - `handlerError` (`errors.go`) maps `topicNotAllowed` and `badInput` to `BAD_REQUEST`, `kafka.ErrRejected` to a
   non-retryable `INTERNAL` handler error, and anything else to a retryable `UNAVAILABLE` one. Each
-  has an `ApplicationError` cause with an empty type and a `WriteError` detail (Kafka's code from
+  has an `ApplicationError` cause with one of `kafkacaller.ErrorType*` and a `WriteError` detail (Kafka's code from
   the wrapped `*kerr.Error`); the Go error itself is never the cause, since Temporal would type each
   wrapped layer with its Go type name. The caller's server retries the `UNAVAILABLE` one until the
   caller's operation times out.
@@ -650,9 +662,9 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 - `nexuscaller`: `WriterWorkflow` writes one message to a topic with the calling plugin
   (`kafkacaller.Write`; the worker adds `kafkacaller.Plugin(Endpoint)`); `DirectWriterWorkflow` does the same with a Nexus client on `WriterInput.Endpoint`.
   The starter's `write` command (`-topic`, `-direct`, `-endpoint` with `-direct`, exactly one
-  message) starts one.
+  message, or `-bytes-file` to write a file's bytes as `valueBytes`) starts one.
 - `inboundreceiver`: the example receiver. `ReceiveWorkflow(ctx, kafkaapi.ReceiveInput)` logs the
-  message's value, with workflow ID `kafka-message-<Nexus request ID>`.
+  message's value (or, for `valueBytes`, its length in bytes), with workflow ID `kafka-message-<Nexus request ID>`.
 - `nexus-connector-shared/test/encryption`: the demo AES-GCM codec (`DEMO_ENCRYPTION_KEY`) and `codecserver`. The caller and the
   receiver use it in blocks marked `BEGIN ENCRYPTION (optional)` / `END ENCRYPTION (optional)`, plus
   an import marked `ENCRYPTION (optional)`; deleting them leaves working code.

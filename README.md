@@ -12,7 +12,7 @@ The Kafka connector ships as two programs, which can run side by side on the sam
 
 - **The Inbound Connector** reads messages from Kafka topics and starts one Nexus operation per
   message on a service you implement. Your receiver gets each message's value as a string
-  (`{"value": "..."}`), so it needs to know nothing about Kafka.
+  (`{"value": "..."}`), or as bytes if you choose, so it needs to know nothing about Kafka.
 - **The Outbound Connector** serves a Nexus operation, `write`, that writes one message to a Kafka
   topic it allows.
 
@@ -38,8 +38,8 @@ The namespaces are the demo's: each label names the namespace the box below it r
 
 **Use the Inbound Connector** when workflows need every message from a Kafka topic. You could write
 your own consumer, but then you manage consumer group membership, offsets, commits and restarts. The
-Inbound Connector does all of that, sends a message no retry could deliver (not valid UTF-8, or too
-large) to a dead-letter topic, retries everything else until it is delivered ([how](docs/how-it-works.md#the-inbound-connector)),
+Inbound Connector does all of that, sends a message no retry could deliver (too large, or, unless
+it delivers bytes, not valid UTF-8) to a dead-letter topic, retries everything else until it is delivered ([how](docs/how-it-works.md#the-inbound-connector)),
 and scales by running more copies, up to one per partition.
 
 **Use the Outbound Connector** when workflows write to Kafka. For a single workflow, an activity
@@ -63,9 +63,11 @@ What to know before you start:
 - **Every message costs at least one Temporal Action**, in either direction.
 - **Authentication:** TLS, a username and password (SCRAM or PLAIN), and client certificates (mTLS)
   are supported. AWS IAM, OAuth and Kerberos are not yet supported.
-- **Topics are named one by one** (no wildcards), and **message values are UTF-8 text in both
-  directions**: `write` takes text and writes its UTF-8 bytes, and a value read that isn't UTF-8
-  goes to the dead-letter topic. Binary (base64) values are not yet supported.
+- **Topics are named one by one** (no wildcards).
+- **Message values are text by default.** `write` takes `value`, text, and writes its UTF-8 bytes,
+  or `valueBytes` for any bytes. The receiver gets `value`, text, and a value read that isn't
+  UTF-8 goes to the dead-letter topic, unless the consumer sets `byteValues`, when it gets
+  `valueBytes` instead.
 
 ## Documentation
 

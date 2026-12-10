@@ -82,6 +82,7 @@ func consumerSection(i int, r setup.Consumer) report.Section {
 		"startFrom":         string(r.StartFrom),
 		"deadLetterTopic":   deadLetters,
 		"deleteDeadLetters": strconv.FormatBool(r.DeleteDeadLetters),
+		"byteValues":        strconv.FormatBool(r.ByteValues),
 		"operationTimeout":  report.Duration(r.OperationTimeout),
 	}
 	s := report.Section{Title: fmt.Sprintf("Consumer %d: %s", i, r.Topic)}
@@ -110,15 +111,19 @@ func newPartitionNote(s kafka.StartFrom) string {
 
 // consumerBehavior is what the Inbound Connector will do for r, for the report.
 func consumerBehavior(r setup.Consumer) []string {
-	undeliverable := fmt.Sprintf("Send messages that can't be delivered (a value that isn't valid UTF-8, or too large for an operation's input) to the topic %q.", r.DeadLetterTopic)
+	cant := "a value that isn't valid UTF-8, or too large for an operation's input"
+	if r.ByteValues {
+		cant = "too large for an operation's input"
+	}
+	undeliverable := fmt.Sprintf("Send messages that can't be delivered (%s) to the topic %q.", cant, r.DeadLetterTopic)
 	if r.DeleteDeadLetters {
-		undeliverable = "Delete messages that can't be delivered (a value that isn't valid UTF-8, or too large for an operation's input): log each one and skip it, so it is never delivered."
+		undeliverable = fmt.Sprintf("Delete messages that can't be delivered (%s): log each one and skip it, so it is never delivered.", cant)
 	}
 	lines := []string{
 		fmt.Sprintf("Join the consumer group %q and read the topic %q.", r.Group, r.Topic),
 		"A partition the consumer group has no committed offset for, or whose committed offset is no longer in the partition, " + r.StartFrom.Meaning() + newPartitionNote(r.StartFrom) + ".",
 		fmt.Sprintf("Read one message at a time and start one standalone Nexus operation for it, %s/%s through the endpoint %q, "+
-			"whose input is {\"value\": ...}, the message's value as a string, allowed %s to complete, then commit it. Nothing comes back: results aren't collected.", r.Service, r.Operation, r.Endpoint, r.OperationTimeout),
+			"whose input is %s, allowed %s to complete, then commit it. Nothing comes back: results aren't collected.", r.Service, r.Operation, r.Endpoint, r.Input(), r.OperationTimeout),
 		"Start each message's operation without waiting for it to complete: a later message can be processed before an earlier one, even from the same partition.",
 		"A message read again after a crash or a rebalance gets the same operation ID, so it is never delivered to two operations.",
 		undeliverable,

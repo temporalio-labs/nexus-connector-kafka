@@ -15,8 +15,10 @@ walkthrough of the code.
   Connector](#the-inbound-connector) and [The Outbound Connector](#the-outbound-connector).
 - **Ordering**: none; operations and writes can finish in any order. See
   [The Inbound Connector](#the-inbound-connector).
-- **Size limits**: an inbound message's operation input up to 4 MiB once encoded, or the server's
-  limit if lower, else it is dead-lettered; a write up to the topic's `max.message.bytes`. See
+- **Size limits**: an inbound message's operation input up to just under 2 MiB once encoded
+  (Temporal's 2 MiB payload limit less a margin for the receiver; base64, with `byteValues`,
+  adds a third), or the server's limit if lower, else it is dead-lettered; a write up to the
+  topic's `max.message.bytes`. See
   [The Inbound Connector](#the-inbound-connector).
 
 ## The contract
@@ -48,8 +50,12 @@ Connector.
 complete before starting the next, so they can finish in any order. The receiver gets no offsets, so
 messages that need order must carry it.
 
-**The dead-letter topic.** Only messages no retry could deliver go there: a value that isn't valid
-UTF-8, or one too large for an operation's input (checked before sending, at 4 MiB once encoded, and
+**Text or bytes.** The receiver gets each value as text in `value`, or, with the consumer's
+`byteValues`, as bytes in `valueBytes`, so any value can be delivered.
+
+**The dead-letter topic.** Only messages no retry could deliver go there: without `byteValues`, a
+value that isn't valid UTF-8, or one too large for an operation's input (checked before sending,
+at just under 2 MiB once encoded, and
 by the server's refusal). Every other error is retried forever, so an outage pauses the stream rather
 than draining it into dead letters. If Kafka refuses a dead letter for good, such as one over the
 dead-letter topic's size limit, the Inbound Connector writes one without the message's value, with
@@ -78,7 +84,8 @@ naming the allowed topics. Callers with different access get separate Outbound C
 The caller's Temporal server gives the request a deadline (10 seconds by default); the write stops
 waiting for Kafka 1 second before it, so it can reply with the reason.
 
-**The message.** Its value is `value`'s UTF-8 bytes. It has no key and one header, `dedupe-id: kafka-write-<Nexus request ID>`. The
+**The message.** Its value is `value`'s UTF-8 bytes, or `valueBytes`'s bytes; the input sets
+exactly one, or the write is a `BAD_REQUEST`. It has no key and one header, `dedupe-id: kafka-write-<Nexus request ID>`. The
 request ID is the same on every attempt, so consumers can drop duplicates. Writes go to the
 topic's partitions in turn.
 

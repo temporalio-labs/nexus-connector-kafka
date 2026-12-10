@@ -25,11 +25,13 @@ import org.jspecify.annotations.Nullable;
 @JsonDeserialize(using = WriteInput.Deserializer.class)
 public final class WriteInput {
     private final String topic;
-    private final String value;
+    private final @Nullable String value;
+    private final byte @Nullable [] valueBytes;
 
-    public WriteInput(String topic, String value) {
+    public WriteInput(String topic, @Nullable String value, byte @Nullable [] valueBytes) {
         this.topic = topic;
         this.value = value;
+        this.valueBytes = valueBytes;
     }
 
     /**
@@ -42,10 +44,20 @@ public final class WriteInput {
 
     /**
      * The message's value as text, written to Kafka as its UTF-8 bytes; an empty string
-     * writes an empty value
+     * writes an empty value. Set exactly one of value and valueBytes: the Outbound
+     * Connector refuses both or neither as a bad request
      */
-    public String getValue() {
+    public @Nullable String getValue() {
         return value;
+    }
+
+    /**
+     * The message's value as bytes, base64 in JSON, written to Kafka exactly; use it
+     * for a value that isn't text. Set exactly one of value and valueBytes: the
+     * Outbound Connector refuses both or neither as a bad request
+     */
+    public byte @Nullable [] getValueBytes() {
+        return valueBytes;
     }
 
     @Override
@@ -58,12 +70,13 @@ public final class WriteInput {
         }
         WriteInput that = (WriteInput) other;
         return Objects.equals(this.topic, that.topic)
-            && Objects.equals(this.value, that.value);
+            && Objects.equals(this.value, that.value)
+            && java.util.Arrays.equals(this.valueBytes, that.valueBytes);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(topic, value);
+        return Objects.hash(topic, value, java.util.Arrays.hashCode(valueBytes));
     }
 
     @Override
@@ -71,6 +84,7 @@ public final class WriteInput {
         return "WriteInput{"
             + "topic=" + topic
             + ", value=" + value
+            + ", valueBytes=" + java.util.Arrays.toString(valueBytes)
             + "}";
     }
 
@@ -89,9 +103,6 @@ public final class WriteInput {
                     violations.add(new Violation("topic", "must have length >= 1, got " + length));
                 }
             }
-            if (value.value == null) {
-                violations.add(new Violation("value", "required"));
-            }
             if (!violations.isEmpty()) {
                 // TODO: Use PayloadValidationException.newPayloadValidationException once it is available in an SDK release.
                 throw ApplicationFailure.newNonRetryableFailure("Payload validation failed", "PayloadValidationError", violations);
@@ -102,6 +113,9 @@ public final class WriteInput {
             }
             if (value.value != null) {
                 gen.writeStringField("value", value.value);
+            }
+            if (value.valueBytes != null) {
+                gen.writeStringField("valueBytes", Base64Support.formatBase64(value.valueBytes));
             }
             gen.writeEndObject();
             pending.serialize(target);
@@ -125,6 +139,7 @@ public final class WriteInput {
                 switch (key) {
                     case "topic":
                     case "value":
+                    case "valueBytes":
                         break;
                     default:
                         violations.add(new Violation(path, "unknown field"));
@@ -153,7 +168,6 @@ public final class WriteInput {
             {
                 JsonNode field = node.get("value");
                 if (field == null) {
-                    violations.add(new Violation("value", "required"));
                 } else if (field.isNull()) {
                     violations.add(new Violation("value", "explicit null not allowed"));
                 } else {
@@ -164,11 +178,25 @@ public final class WriteInput {
                     }
                 }
             }
+            byte[] valueBytes = null;
+            {
+                JsonNode field = node.get("valueBytes");
+                if (field == null) {
+                } else if (field.isNull()) {
+                    violations.add(new Violation("valueBytes", "explicit null not allowed"));
+                } else {
+                    if (!field.isTextual()) {
+                        violations.add(new Violation("valueBytes", "expected string"));
+                    } else {
+                        valueBytes = Base64Support.parseBase64(field.textValue(), "valueBytes", violations);
+                    }
+                }
+            }
             if (!violations.isEmpty()) {
                 // TODO: Use PayloadValidationException.newPayloadValidationException once it is available in an SDK release.
                 throw ApplicationFailure.newNonRetryableFailure("Payload validation failed", "PayloadValidationError", violations);
             }
-            return new WriteInput(topic, value);
+            return new WriteInput(topic, value, valueBytes);
         }
     }
 }

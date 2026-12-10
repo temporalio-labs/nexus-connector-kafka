@@ -9,7 +9,9 @@ import temporalio.converter
 
 from ._definitions import (
     Violation,
+    _format_base64,
     _member_path,
+    _parse_base64,
     _transfer_type_convertible,
 )
 
@@ -26,23 +28,38 @@ class _ReceiveInputTransferTypeConverter(
             raise temporalio.converter.create_payload_validation_error([Violation(path="", reason="expected object")])
         raw = typing.cast("dict[str, typing.Any]", value)
 
-        value_value: str = typing.cast("typing.Any", None)
-        if "value" not in raw or raw["value"] is None:
-            violations.append(Violation(path="value", reason="required"))
-        else:
+        value_value: str | None = None
+        if "value" in raw:
             value_value_raw = raw["value"]
-            if not isinstance(value_value_raw, str):
-                violations.append(Violation(path="value", reason="expected string"))
+            if value_value_raw is None:
+                violations.append(Violation(path="value", reason="explicit null not allowed"))
             else:
-                value_value = value_value_raw
+                if not isinstance(value_value_raw, str):
+                    violations.append(Violation(path="value", reason="expected string"))
+                else:
+                    value_value = value_value_raw
+
+        value_bytes_value: bytes | None = None
+        if "valueBytes" in raw:
+            value_bytes_value_raw = raw["valueBytes"]
+            if value_bytes_value_raw is None:
+                violations.append(Violation(path="valueBytes", reason="explicit null not allowed"))
+            else:
+                if not isinstance(value_bytes_value_raw, str):
+                    violations.append(Violation(path="valueBytes", reason="expected string"))
+                else:
+                    value_bytes_value_parsed = _parse_base64(value_bytes_value_raw, "valueBytes", violations)
+                    if value_bytes_value_parsed is not None:
+                        value_bytes_value = value_bytes_value_parsed
 
         for key in raw:
-            if key != "value":
+            if key != "value" and key != "valueBytes":
                 violations.append(Violation(path=_member_path(key), reason="unknown field"))
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return ReceiveInput(
             value=value_value,
+            value_bytes=value_bytes_value,
         )
 
     @typing_extensions.override
@@ -53,12 +70,17 @@ class _ReceiveInputTransferTypeConverter(
         violations: list[Violation] = []
         out: dict[str, typing.Any] = {}
         value_value: typing.Any = runtime_value.value
-        if value_value is None:
-            violations.append(Violation(path="value", reason="required"))
-        else:
+        if value_value is not None:
             if not (isinstance(value_value, str)):
                 violations.append(Violation(path="value", reason="expected string"))
             out["value"] = value_value
+        value_bytes_value: typing.Any = runtime_value.value_bytes
+        if value_bytes_value is not None:
+            value_bytes_violation_count = len(violations)
+            if not (isinstance(value_bytes_value, bytes)):
+                violations.append(Violation(path="valueBytes", reason="expected bytes"))
+            if len(violations) == value_bytes_violation_count:
+                out["valueBytes"] = _format_base64(value_bytes_value)
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return out
@@ -67,12 +89,21 @@ class _ReceiveInputTransferTypeConverter(
 @_transfer_type_convertible(_ReceiveInputTransferTypeConverter)
 @dataclasses.dataclass(slots=True, kw_only=True)
 class ReceiveInput:
-    """One message read from Kafka: only its value. Messages whose value is not valid UTF-8
-    are not delivered; they go to the dead-letter topic.
+    """One message read from Kafka: only its value, in exactly one of value or valueBytes,
+    as the consumer's byteValues setting says. With byteValues false (the default), a
+    message whose value is not valid UTF-8 is not delivered; it goes to the dead-letter
+    topic.
     """
 
-    value: str
-    """The message's value as text; empty for a null (tombstone) or empty value"""
+    value: str | None = None
+    """The message's value as text, when the consumer's byteValues is false; empty for a
+    null (tombstone) or empty value
+    """
+
+    value_bytes: bytes | None = None
+    """The message's value as bytes, base64 in JSON, when the consumer's byteValues is
+    true; empty for a null (tombstone) or empty value
+    """
 
 
 class _ReceiveOutputTransferTypeConverter(
@@ -221,24 +252,39 @@ class _WriteInputTransferTypeConverter(
                 if len(topic_value_raw) < 1:
                     violations.append(Violation(path="topic", reason=f"must have length >= 1, got {len(topic_value_raw)}"))
 
-        value_value: str = typing.cast("typing.Any", None)
-        if "value" not in raw or raw["value"] is None:
-            violations.append(Violation(path="value", reason="required"))
-        else:
+        value_value: str | None = None
+        if "value" in raw:
             value_value_raw = raw["value"]
-            if not isinstance(value_value_raw, str):
-                violations.append(Violation(path="value", reason="expected string"))
+            if value_value_raw is None:
+                violations.append(Violation(path="value", reason="explicit null not allowed"))
             else:
-                value_value = value_value_raw
+                if not isinstance(value_value_raw, str):
+                    violations.append(Violation(path="value", reason="expected string"))
+                else:
+                    value_value = value_value_raw
+
+        value_bytes_value: bytes | None = None
+        if "valueBytes" in raw:
+            value_bytes_value_raw = raw["valueBytes"]
+            if value_bytes_value_raw is None:
+                violations.append(Violation(path="valueBytes", reason="explicit null not allowed"))
+            else:
+                if not isinstance(value_bytes_value_raw, str):
+                    violations.append(Violation(path="valueBytes", reason="expected string"))
+                else:
+                    value_bytes_value_parsed = _parse_base64(value_bytes_value_raw, "valueBytes", violations)
+                    if value_bytes_value_parsed is not None:
+                        value_bytes_value = value_bytes_value_parsed
 
         for key in raw:
-            if key != "topic" and key != "value":
+            if key != "topic" and key != "value" and key != "valueBytes":
                 violations.append(Violation(path=_member_path(key), reason="unknown field"))
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return WriteInput(
             topic=topic_value,
             value=value_value,
+            value_bytes=value_bytes_value,
         )
 
     @typing_extensions.override
@@ -259,12 +305,17 @@ class _WriteInputTransferTypeConverter(
                     violations.append(Violation(path="topic", reason=f"must have length >= 1, got {len(topic_value)}"))
             out["topic"] = topic_value
         value_value: typing.Any = runtime_value.value
-        if value_value is None:
-            violations.append(Violation(path="value", reason="required"))
-        else:
+        if value_value is not None:
             if not (isinstance(value_value, str)):
                 violations.append(Violation(path="value", reason="expected string"))
             out["value"] = value_value
+        value_bytes_value: typing.Any = runtime_value.value_bytes
+        if value_bytes_value is not None:
+            value_bytes_violation_count = len(violations)
+            if not (isinstance(value_bytes_value, bytes)):
+                violations.append(Violation(path="valueBytes", reason="expected bytes"))
+            if len(violations) == value_bytes_violation_count:
+                out["valueBytes"] = _format_base64(value_bytes_value)
         if violations:
             raise temporalio.converter.create_payload_validation_error(violations)
         return out
@@ -278,9 +329,16 @@ class WriteInput:
     topic: str
     """The topic to write to. It must be one the Outbound Connector allows (KAFKA_TOPICS)"""
 
-    value: str
+    value: str | None = None
     """The message's value as text, written to Kafka as its UTF-8 bytes; an empty string
-    writes an empty value
+    writes an empty value. Set exactly one of value and valueBytes: the Outbound
+    Connector refuses both or neither as a bad request
+    """
+
+    value_bytes: bytes | None = None
+    """The message's value as bytes, base64 in JSON, written to Kafka exactly; use it for a
+    value that isn't text. Set exactly one of value and valueBytes: the Outbound
+    Connector refuses both or neither as a bad request
     """
 
 

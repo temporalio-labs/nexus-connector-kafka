@@ -10,7 +10,7 @@ plugin](calling-with-plugin.md) saves naming the endpoint each time.
 |---|---|
 | Service | `KafkaService` |
 | Operation | `write` |
-| Input | `WriteInput`: `topic` (one in the Outbound Connector's `KAFKA_TOPICS`) and `value`, the message's value as text, written as its UTF-8 bytes. |
+| Input | `WriteInput`: `topic` (one in the Outbound Connector's `KAFKA_TOPICS`) and exactly one of `value`, the message's value as text, written as its UTF-8 bytes, or `valueBytes`, its bytes (base64 in JSON; bytes in the generated types), written as they are. Both or neither is a `BAD_REQUEST`. |
 | Output | `WriteOutput`, empty. No error means the message was written. |
 
 `write` can't set a key or headers, or write a tombstone (null value).
@@ -34,7 +34,7 @@ it.
 c := workflow.NewNexusClient("kafka-endpoint", kafkaapi.KafkaService.ServiceName)
 var out kafkaapi.WriteOutput
 err := c.ExecuteOperation(ctx, kafkaapi.KafkaService.Write,
-    kafkaapi.WriteInput{Topic: "orders", Value: order},
+    kafkaapi.WriteInput{Topic: "orders", Value: &order}, // or ValueBytes: data
     workflow.NexusOperationOptions{ScheduleToCloseTimeout: 15 * time.Minute}).Get(ctx, &out)
 ```
 
@@ -107,16 +107,27 @@ is retryable:
   your timeout. If it never succeeds, your call fails with a timeout error; the last attempt's
   failure, shown on the workflow's pending Nexus operation (`temporal workflow describe`), says why.
 
-The error's cause is an application error whose one detail is a `WriteError`: the `topic`, and
-`kafkaError`, Kafka's error code (such as `MESSAGE_TOO_LARGE`), empty when the failure didn't come
-from Kafka.
+The error's cause is an `ApplicationError` whose `Type()` names the failure (`TopicNotAllowed`,
+`InvalidInput`, `KafkaRejected`, or `KafkaUnavailable` — from `kafkacaller.ErrorType*` in Go, or
+the same string in other languages). It always has one detail, a `WriteError`: the `topic`, and
+`kafkaError`, Kafka's error code (such as `MESSAGE_TOO_LARGE`), empty when the failure didn't
+come from Kafka.
 
 ```go
+import "github.com/temporalio/nexus-connector-kafka/kafka/outbound/kafkacaller"
+
 var appErr *temporal.ApplicationError
-if errors.As(err, &appErr) && appErr.NonRetryable() {
+if errors.As(err, &appErr) {
     var details kafkaapi.WriteError
     _ = appErr.Details(&details)
-    // not written; details.KafkaError is Kafka's code, or "" for a bad topic or input
+    switch appErr.Type() {
+    case kafkacaller.ErrorTypeTopicNotAllowed, kafkacaller.ErrorTypeInvalidInput:
+        // not written; fix the topic or the input
+    case kafkacaller.ErrorTypeKafkaRejected:
+        // not written; details.KafkaError is Kafka's code, such as MESSAGE_TOO_LARGE
+    case kafkacaller.ErrorTypeKafkaUnavailable:
+        // retried until timeout
+    }
 }
 ```
 
@@ -130,8 +141,13 @@ except NexusOperationError as err:
     cause = err.__cause__
     while cause is not None and not isinstance(cause, ApplicationError):
         cause = cause.__cause__
-    if cause is not None and cause.non_retryable:
-        kafka_error = cause.details[0]["kafkaError"]  # not written; "" for a bad topic or input
+    if cause is not None:
+        kafka_error = cause.details[0]["kafkaError"]  # Kafka's code, or ""
+        if cause.type in ("TopicNotAllowed", "InvalidInput"):
+            pass  # not written; fix the topic or the input
+        elif cause.type == "KafkaRejected":
+            pass  # not written; kafka_error is Kafka's code, such as MESSAGE_TOO_LARGE
+        # KafkaUnavailable: retried until timeout
 ```
 
 ```ts
@@ -144,8 +160,15 @@ try {
   if (!(err instanceof NexusOperationFailure)) throw err;
   let cause: unknown = err.cause;
   while (cause instanceof HandlerError && 'cause' in cause) cause = cause.cause;
-  if (cause instanceof ApplicationFailure && cause.nonRetryable) {
-    const { kafkaError } = cause.details?.[0] as { kafkaError: string }; // not written; "" for a bad topic or input
+  if (cause instanceof ApplicationFailure) {
+    const { kafkaError } = cause.details?.[0] as { kafkaError: string };
+    switch (cause.type) {
+      case 'TopicNotAllowed': case 'InvalidInput':
+        break; // not written; fix the topic or the input
+      case 'KafkaRejected':
+        break; // not written; kafkaError is Kafka's code, such as MESSAGE_TOO_LARGE
+      // KafkaUnavailable: retried until timeout
+    }
   }
 }
 ```

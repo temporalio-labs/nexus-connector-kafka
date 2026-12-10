@@ -12,16 +12,21 @@ namespace Temporalio.Connectors.Kafka
 {
 
     /// <summary>
-    /// One message read from Kafka: only its value. Messages whose value is not valid UTF-8 are not delivered; they go to the dead-letter topic.
+    /// One message read from Kafka: only its value, in exactly one of value or valueBytes, as the consumer's byteValues setting says. With byteValues false (the default), a message whose value is not valid UTF-8 is not delivered; it goes to the dead-letter topic.
     /// </summary>
     [global::System.CodeDom.Compiler.GeneratedCode("nexgen", null)]
     [global::System.Text.Json.Serialization.JsonConverter(typeof(ReceiveInput.Converter))]
     public sealed record ReceiveInput
     {
         /// <summary>
-        /// The message's value as text; empty for a null (tombstone) or empty value
+        /// The message's value as text, when the consumer's byteValues is false; empty for a null (tombstone) or empty value
         /// </summary>
-        public required string Value { get; init; }
+        public string? Value { get; init; }
+
+        /// <summary>
+        /// The message's value as bytes, base64 in JSON, when the consumer's byteValues is true; empty for a null (tombstone) or empty value
+        /// </summary>
+        public byte[]? ValueBytes { get; init; }
 
         /// <inheritdoc/>
         public bool Equals(ReceiveInput? other)
@@ -34,7 +39,8 @@ namespace Temporalio.Connectors.Kafka
             {
                 return true;
             }
-            return global::Temporalio.Connectors.Kafka.ValueEquality.Equal(this.Value, other.Value);
+            return global::Temporalio.Connectors.Kafka.ValueEquality.Equal(this.Value, other.Value)
+                && global::Temporalio.Connectors.Kafka.ValueEquality.Equal(this.ValueBytes, other.ValueBytes);
         }
 
         /// <inheritdoc/>
@@ -42,6 +48,7 @@ namespace Temporalio.Connectors.Kafka
         {
             var hash = new global::System.HashCode();
             hash.Add(global::Temporalio.Connectors.Kafka.ValueEquality.Hash(this.Value));
+            hash.Add(global::Temporalio.Connectors.Kafka.ValueEquality.Hash(this.ValueBytes));
             return hash.ToHashCode();
         }
 
@@ -94,7 +101,7 @@ namespace Temporalio.Connectors.Kafka
                 var members = global::Temporalio.Connectors.Kafka.SpecJson.Members(node);
                 foreach (var member in members)
                 {
-                    if (member.Key == "value")
+                    if (member.Key == "value" || member.Key == "valueBytes")
                     {
                         continue;
                     }
@@ -103,7 +110,6 @@ namespace Temporalio.Connectors.Kafka
                 string? parsedValue = null;
                 if (!members.TryGetValue("value", out var nodeValue))
                 {
-                    violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "value"), "required"));
                 }
                 else if (nodeValue.ValueKind == global::System.Text.Json.JsonValueKind.Null)
                 {
@@ -121,22 +127,42 @@ namespace Temporalio.Connectors.Kafka
                         parsedValue = value0;
                     }
                 }
+                byte[]? parsedValueBytes = null;
+                if (!members.TryGetValue("valueBytes", out var nodeValueBytes))
+                {
+                }
+                else if (nodeValueBytes.ValueKind == global::System.Text.Json.JsonValueKind.Null)
+                {
+                    violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "valueBytes"), "explicit null not allowed"));
+                }
+                else
+                {
+                    if (nodeValueBytes.ValueKind != global::System.Text.Json.JsonValueKind.String)
+                    {
+                        violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "valueBytes"), "expected string"));
+                    }
+                    else
+                    {
+                        var text0 = nodeValueBytes.GetString()!;
+                        if (global::Temporalio.Connectors.Kafka.Base64Support.ParseBase64(text0, global::Temporalio.Connectors.Kafka.Violation.Join(path, "valueBytes"), violations) is { } bytes0)
+                        {
+                            parsedValueBytes = bytes0;
+                        }
+                    }
+                }
                 if (violations.Count > start)
                 {
                     return null;
                 }
                 return new ReceiveInput
                 {
-                    Value = parsedValue!,
+                    Value = parsedValue,
+                    ValueBytes = parsedValueBytes,
                 };
             }
 
             internal static void Validate(ReceiveInput value, string path, global::System.Collections.Generic.List<global::Temporalio.Connectors.Kafka.Violation> violations)
             {
-                if (value.Value is null)
-                {
-                    violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "value"), "required"));
-                }
             }
 
             internal static void WriteValue(global::System.Text.Json.Utf8JsonWriter writer, ReceiveInput value)
@@ -146,6 +172,11 @@ namespace Temporalio.Connectors.Kafka
                 {
                     writer.WritePropertyName("value");
                     writer.WriteStringValue(memberValue);
+                }
+                if (value.ValueBytes is { } memberValueBytes)
+                {
+                    writer.WritePropertyName("valueBytes");
+                    writer.WriteStringValue(global::Temporalio.Connectors.Kafka.Base64Support.FormatBase64(memberValueBytes));
                 }
                 writer.WriteEndObject();
             }
@@ -444,9 +475,14 @@ namespace Temporalio.Connectors.Kafka
         public required string Topic { get; init; }
 
         /// <summary>
-        /// The message's value as text, written to Kafka as its UTF-8 bytes; an empty string writes an empty value
+        /// The message's value as text, written to Kafka as its UTF-8 bytes; an empty string writes an empty value. Set exactly one of value and valueBytes: the Outbound Connector refuses both or neither as a bad request
         /// </summary>
-        public required string Value { get; init; }
+        public string? Value { get; init; }
+
+        /// <summary>
+        /// The message's value as bytes, base64 in JSON, written to Kafka exactly; use it for a value that isn't text. Set exactly one of value and valueBytes: the Outbound Connector refuses both or neither as a bad request
+        /// </summary>
+        public byte[]? ValueBytes { get; init; }
 
         /// <inheritdoc/>
         public bool Equals(WriteInput? other)
@@ -460,7 +496,8 @@ namespace Temporalio.Connectors.Kafka
                 return true;
             }
             return global::Temporalio.Connectors.Kafka.ValueEquality.Equal(this.Topic, other.Topic)
-                && global::Temporalio.Connectors.Kafka.ValueEquality.Equal(this.Value, other.Value);
+                && global::Temporalio.Connectors.Kafka.ValueEquality.Equal(this.Value, other.Value)
+                && global::Temporalio.Connectors.Kafka.ValueEquality.Equal(this.ValueBytes, other.ValueBytes);
         }
 
         /// <inheritdoc/>
@@ -469,6 +506,7 @@ namespace Temporalio.Connectors.Kafka
             var hash = new global::System.HashCode();
             hash.Add(global::Temporalio.Connectors.Kafka.ValueEquality.Hash(this.Topic));
             hash.Add(global::Temporalio.Connectors.Kafka.ValueEquality.Hash(this.Value));
+            hash.Add(global::Temporalio.Connectors.Kafka.ValueEquality.Hash(this.ValueBytes));
             return hash.ToHashCode();
         }
 
@@ -521,7 +559,7 @@ namespace Temporalio.Connectors.Kafka
                 var members = global::Temporalio.Connectors.Kafka.SpecJson.Members(node);
                 foreach (var member in members)
                 {
-                    if (member.Key == "topic" || member.Key == "value")
+                    if (member.Key == "topic" || member.Key == "value" || member.Key == "valueBytes")
                     {
                         continue;
                     }
@@ -556,7 +594,6 @@ namespace Temporalio.Connectors.Kafka
                 string? parsedValue = null;
                 if (!members.TryGetValue("value", out var nodeValue))
                 {
-                    violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "value"), "required"));
                 }
                 else if (nodeValue.ValueKind == global::System.Text.Json.JsonValueKind.Null)
                 {
@@ -574,6 +611,29 @@ namespace Temporalio.Connectors.Kafka
                         parsedValue = value0;
                     }
                 }
+                byte[]? parsedValueBytes = null;
+                if (!members.TryGetValue("valueBytes", out var nodeValueBytes))
+                {
+                }
+                else if (nodeValueBytes.ValueKind == global::System.Text.Json.JsonValueKind.Null)
+                {
+                    violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "valueBytes"), "explicit null not allowed"));
+                }
+                else
+                {
+                    if (nodeValueBytes.ValueKind != global::System.Text.Json.JsonValueKind.String)
+                    {
+                        violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "valueBytes"), "expected string"));
+                    }
+                    else
+                    {
+                        var text0 = nodeValueBytes.GetString()!;
+                        if (global::Temporalio.Connectors.Kafka.Base64Support.ParseBase64(text0, global::Temporalio.Connectors.Kafka.Violation.Join(path, "valueBytes"), violations) is { } bytes0)
+                        {
+                            parsedValueBytes = bytes0;
+                        }
+                    }
+                }
                 if (violations.Count > start)
                 {
                     return null;
@@ -581,7 +641,8 @@ namespace Temporalio.Connectors.Kafka
                 return new WriteInput
                 {
                     Topic = parsedTopic!,
-                    Value = parsedValue!,
+                    Value = parsedValue,
+                    ValueBytes = parsedValueBytes,
                 };
             }
 
@@ -601,10 +662,6 @@ namespace Temporalio.Connectors.Kafka
                         violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "topic"), "required"));
                     }
                 }
-                if (value.Value is null)
-                {
-                    violations.Add(new global::Temporalio.Connectors.Kafka.Violation(global::Temporalio.Connectors.Kafka.Violation.Join(path, "value"), "required"));
-                }
             }
 
             internal static void WriteValue(global::System.Text.Json.Utf8JsonWriter writer, WriteInput value)
@@ -619,6 +676,11 @@ namespace Temporalio.Connectors.Kafka
                 {
                     writer.WritePropertyName("value");
                     writer.WriteStringValue(memberValue);
+                }
+                if (value.ValueBytes is { } memberValueBytes)
+                {
+                    writer.WritePropertyName("valueBytes");
+                    writer.WriteStringValue(global::Temporalio.Connectors.Kafka.Base64Support.FormatBase64(memberValueBytes));
                 }
                 writer.WriteEndObject();
             }

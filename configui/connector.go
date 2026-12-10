@@ -98,9 +98,9 @@ func describeConsumer(i int, r setup.Consumer) string {
 	if r.DeleteDeadLetters {
 		deadLetters = "dead letters deleted"
 	}
-	return fmt.Sprintf("Consumer %d: topic %q to endpoint %q (%s/%s), group %q, start from %s, one operation per message (input: {\"value\": ...}, its value as a string), "+
+	return fmt.Sprintf("Consumer %d: topic %q to endpoint %q (%s/%s), group %q, start from %s, one operation per message (input: %s), "+
 		"operations allowed %s, %s.",
-		i, r.Topic, r.Endpoint, r.Service, r.Operation, r.Group, r.StartFrom, r.OperationTimeout, deadLetters)
+		i, r.Topic, r.Endpoint, r.Service, r.Operation, r.Group, r.StartFrom, r.Input(), r.OperationTimeout, deadLetters)
 }
 
 // checkEndpoints looks up each consumer's endpoint in Temporal, connecting as the program would.
@@ -218,12 +218,30 @@ func describeRecord(topic string, r kafka.Record) []string {
 	return lines
 }
 
-// text is b as text, or as base64, saying so, if it isn't UTF-8.
+// maxShown is the most of a key, value or header the page shows, in bytes: enough to recognize
+// the message, which can be megabytes.
+const maxShown = 300
+
+// text is b as text, or as base64, saying so, if it isn't UTF-8; at most maxShown bytes of it,
+// saying how long b is if cut.
 func text(b []byte) string {
-	if utf8.Valid(b) {
-		return string(b)
+	if !utf8.Valid(b) {
+		n := min(len(b), maxShown/4*3) // whole base64 groups, maxShown bytes once encoded
+		return "(base64) " + base64.StdEncoding.EncodeToString(b[:n]) + cut(n, len(b))
 	}
-	return "(base64) " + base64.StdEncoding.EncodeToString(b)
+	n := min(len(b), maxShown)
+	for n < len(b) && !utf8.RuneStart(b[n]) {
+		n--
+	}
+	return string(b[:n]) + cut(n, len(b))
+}
+
+// cut says how long a value of total bytes is when only shown of them are on the page.
+func cut(shown, total int) string {
+	if shown == total {
+		return ""
+	}
+	return fmt.Sprintf("... (%d bytes in all)", total)
 }
 
 // withTimeout is err's text, saying so when the time limit ran out, which Kafka's client reports

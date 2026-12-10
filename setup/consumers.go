@@ -30,10 +30,19 @@ type Consumer struct {
 	StartFrom         kafka.StartFrom
 	DeadLetterTopic   string // "" when DeleteDeadLetters
 	DeleteDeadLetters bool
+	ByteValues        bool
 	OperationTimeout  time.Duration
 	// Origin says where each field's value came from: FromConsumer or FromDefaults. A field not in it
 	// has its built-in default.
 	Origin map[string]Origin
+}
+
+// Input is what each of the consumer's operations takes, for the reports.
+func (c Consumer) Input() string {
+	if c.ByteValues {
+		return `{"valueBytes": ...}, the message's value as bytes, base64 in JSON`
+	}
+	return `{"value": ...}, the message's value as a string`
 }
 
 // Origin is where a consumer's setting came from.
@@ -77,7 +86,7 @@ var ConsumerFields = []ConsumerField{
 	{
 		Name: "endpoint", ConsumerOnly: true, Default: "required",
 		Help: "The Nexus endpoint the consumer delivers messages to, one operation per message. It routes to the receiver you implement, " +
-			"`KafkaMessageReceiver.receive`, whose input is `{\"value\": ...}`, the message's value as a string and nothing else.",
+			"`KafkaMessageReceiver.receive`, whose input is the message's value and nothing else (see `byteValues`).",
 		set: text(func(r *Consumer, v string) { r.Endpoint = v }),
 	},
 	{
@@ -95,7 +104,7 @@ var ConsumerFields = []ConsumerField{
 	},
 	{
 		Name: "operation", Default: "required",
-		Help: "The operation started for each message, such as `" + kafkaapi.KafkaMessageReceiver.Receive.Name() + "`, the contract's name. Its input is `{\"value\": ...}`, the message's value as a string; " +
+		Help: "The operation started for each message, such as `" + kafkaapi.KafkaMessageReceiver.Receive.Name() + "`, the contract's name. Its input is the message's value (see `byteValues`); " +
 			"its output is ignored. Set it on the consumer or in `defaults`.",
 		set: text(func(r *Consumer, v string) { r.Operation = v }),
 	},
@@ -125,21 +134,21 @@ var ConsumerFields = []ConsumerField{
 	},
 	{
 		Name: "deadLetterTopic", Default: "none",
-		Help: "An existing topic, not one any consumer streams, for messages that can't be delivered: a value that isn't valid UTF-8, or one too large for an operation's input. Set this or " +
+		Help: "An existing topic, not one any consumer streams, for messages that can't be delivered: one too large for an operation's input, or, unless `byteValues` is `true`, a value that isn't valid UTF-8. Set this or " +
 			"`deleteDeadLetters`, not both. On a consumer, either one replaces the other from `defaults`.",
 		set: text(func(r *Consumer, v string) { r.DeadLetterTopic = v }),
 	},
 	{
 		Name: "deleteDeadLetters", Default: "`false`",
-		Help: "`true` to log and skip messages that can't be delivered (a value that isn't valid UTF-8, or too large), instead of writing them to `deadLetterTopic`.",
-		set: func(r *Consumer, raw json.RawMessage) error {
-			var b bool
-			if err := json.Unmarshal(raw, &b); err != nil {
-				return errors.New("must be true or false")
-			}
-			r.DeleteDeadLetters = b
-			return nil
-		},
+		Help: "`true` to log and skip messages that can't be delivered (too large, or a value that isn't valid UTF-8), instead of writing them to `deadLetterTopic`.",
+		set:  boolean(func(r *Consumer, b bool) { r.DeleteDeadLetters = b }),
+	},
+	{
+		Name: "byteValues", Default: "`false`",
+		Help: "`true` to deliver each value as bytes, `{\"valueBytes\": ...}` (base64 in JSON), so any value can be delivered; " +
+			"a null (tombstone) or empty value arrives as `\"\"`. `false` delivers it as text, `{\"value\": ...}`, " +
+			"and sends a value that isn't valid UTF-8 to the dead-letter topic.",
+		set: boolean(func(r *Consumer, b bool) { r.ByteValues = b }),
 	},
 	{
 		Name: "operationTimeout", Default: "`\"24h\"`",
@@ -163,6 +172,17 @@ func text(set func(r *Consumer, v string)) func(*Consumer, json.RawMessage) erro
 			return err
 		}
 		set(r, v)
+		return nil
+	}
+}
+
+func boolean(set func(r *Consumer, b bool)) func(*Consumer, json.RawMessage) error {
+	return func(r *Consumer, raw json.RawMessage) error {
+		var b bool
+		if err := json.Unmarshal(raw, &b); err != nil {
+			return errors.New("must be true or false")
+		}
+		set(r, b)
 		return nil
 	}
 }
@@ -204,7 +224,7 @@ func ParseConsumers(data []byte) ([]Consumer, error) {
 	if top == nil {
 		return nil, errors.New("the consumers must be a JSON object with defaults and consumers")
 	}
-	errs := duplicateKeys(data)
+	errs := DuplicateKeys(data)
 	for _, k := range slices.Sorted(maps.Keys(top)) {
 		switch {
 		case k == "routes":
@@ -422,9 +442,9 @@ func checkConsumer(r Consumer, invalid map[string]bool) []string {
 // workflow, so every operation would time out and every message be lost.
 const minOperationTimeout = time.Second
 
-// duplicateKeys is an error for each key set twice in one JSON object of data, which
+// DuplicateKeys is an error for each key set twice in one JSON object of data, which
 // json.Unmarshal would let the last win silently. A syntax error is left to json.Unmarshal.
-func duplicateKeys(data []byte) []error {
+func DuplicateKeys(data []byte) []error {
 	w := keyWalker{dec: json.NewDecoder(bytes.NewReader(data))}
 	if w.value("") != nil {
 		return nil
@@ -617,6 +637,7 @@ const ConsumersExample = `{
     "startFrom": "oldest",
     "deadLetterTopic": "dead-letters",
     "deleteDeadLetters": false,
+    "byteValues": false,
     "operationTimeout": "24h"
   },
   "consumers": [
@@ -629,6 +650,7 @@ const ConsumersExample = `{
       "operation": "receive",
       "startFrom": "newest",
       "deleteDeadLetters": true,
+      "byteValues": true,
       "operationTimeout": "1h"
     }
   ]

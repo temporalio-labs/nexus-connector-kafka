@@ -30,7 +30,7 @@ import (
 )
 
 func OrderWorkflow(ctx workflow.Context, order string) error {
-    _, err := kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: "orders", Value: order},
+    _, err := kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: "orders", Value: &order}, // or ValueBytes: data
         workflow.NexusOperationOptions{ScheduleToCloseTimeout: 15 * time.Minute})
     return err
 }

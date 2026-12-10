@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	crand "crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/nexussend"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
+	"github.com/temporalio/nexus-connector-kafka/setup"
 	"github.com/temporalio/nexus-connector-kafka/test/testenv"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -27,9 +29,10 @@ import (
 // fakeStarter records each start. fail, if set, decides an attempt's error.
 type fakeStarter struct {
 	mu        sync.Mutex
-	started   []string // each start's input, in start order
-	ids       []string // each start's operation ID
-	summaries []string // each start's summary
+	started   []string                // each start's input's value (text, or valueBytes's bytes), in start order
+	inputs    []kafkaapi.ReceiveInput // each start's input, in start order
+	ids       []string                // each start's operation ID
+	summaries []string                // each start's summary
 	attempts  map[string]int
 	fail      func(value string, attempt int) error
 	notify    chan struct{}
@@ -40,7 +43,11 @@ func newFakeStarter() *fakeStarter {
 }
 
 func (f *fakeStarter) Send(_ context.Context, op nexussend.Operation) error {
-	id, value := op.ID, op.Input.(kafkaapi.ReceiveInput).Value // the input is the message's value, nothing else
+	id, in := op.ID, op.Input.(kafkaapi.ReceiveInput) // the input is the message's value, nothing else
+	value := string(in.ValueBytes)
+	if in.Value != nil {
+		value = *in.Value
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.attempts[id]++
@@ -50,6 +57,7 @@ func (f *fakeStarter) Send(_ context.Context, op nexussend.Operation) error {
 		}
 	}
 	f.started = append(f.started, value)
+	f.inputs = append(f.inputs, in)
 	f.ids = append(f.ids, id)
 	f.summaries = append(f.summaries, op.Summary)
 	f.notify <- struct{}{}
@@ -422,7 +430,49 @@ func TestInbound_InputIsTheValueAsAString(t *testing.T) {
 	starter := newFakeStarter()
 	startInbound(t, cfg, "g", starter)
 	starter.waitFor(t, 3)
-	require.Equal(t, []string{`{"id": 1, "name": "Zoë"}`, "", ""}, starter.values())
+	empty := ""
+	zoe := `{"id": 1, "name": "Zoë"}`
+	require.Equal(t, []kafkaapi.ReceiveInput{{Value: &zoe}, {Value: &empty}, {Value: &empty}}, starter.inputs)
+}
+
+// With byteValues, the operation's input is exactly {valueBytes}, the message's bytes, whatever
+// they are: a value that isn't valid UTF-8 is delivered, not dead-lettered. A tombstone (null value)
+// and an empty value are both sent as empty bytes, which the input encodes as "".
+func TestInbound_ByteValuesSendsTheBytes(t *testing.T) {
+	cfg := testenv.Kafka(t)
+	binary := []byte{0xff, 0x00, 0xfe, 'a'}
+	produceRecords(t, cfg,
+		&kgo.Record{Key: []byte("k"), Value: binary, Headers: []kgo.RecordHeader{{Key: "h", Value: []byte("x")}}},
+		&kgo.Record{Value: []byte("text")},
+		&kgo.Record{Key: []byte("deleted")}, // a tombstone
+		&kgo.Record{Value: []byte{}},
+	)
+	starter := newFakeStarter()
+	startInbound(t, cfg, "g", starter, func(rd *reader) { rd.byteValues = true })
+	starter.waitFor(t, 4)
+	require.Equal(t, []kafkaapi.ReceiveInput{{ValueBytes: binary}, {ValueBytes: []byte("text")}, {ValueBytes: []byte{}}, {ValueBytes: []byte{}}},
+		starter.inputs)
+	for _, in := range starter.inputs[2:] {
+		encoded, err := json.Marshal(in)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"valueBytes": ""}`, string(encoded))
+	}
+	require.Empty(t, deadLetters(t, cfg, 1), "nothing dead-lettered")
+}
+
+// newReader gives the reader its consumer's byteValues and deleteDeadLetters.
+func TestNewReader_ConsumerSettings(t *testing.T) {
+	cfg := config{kafka: testenv.Kafka(t)}
+	for _, c := range []setup.Consumer{
+		{Topic: testenv.Topic, Group: "g1", StartFrom: kafka.StartFromOldest, DeadLetterTopic: testenv.DeadLetterTopic},
+		{Topic: testenv.Topic, Group: "g2", StartFrom: kafka.StartFromOldest, DeleteDeadLetters: true, ByteValues: true},
+	} {
+		r, err := newReader(cfg, c, newFakeStarter(), nil, slog.Default())
+		require.NoError(t, err)
+		t.Cleanup(r.member.Close)
+		require.Equal(t, c.ByteValues, r.byteValues, c.Group)
+		require.Equal(t, c.DeleteDeadLetters, r.deleteDeadLetters, c.Group)
+	}
 }
 
 // A message whose value isn't valid UTF-8 can't be a string input: it goes to the dead-letter
@@ -596,7 +646,7 @@ func TestReport(t *testing.T) {
 		"KAFKA_USERNAME": "connector", "KAFKA_PASSWORD": "secret-password",
 		"INBOUND_CONFIG": `{"defaults": {"operationTimeout": "2h", "service": "KafkaMessageReceiver", "operation": "receive"}, "consumers": [
 			{"topic": "events", "endpoint": "ep", "group": "eg", "deadLetterTopic": "events-dlq"},
-			{"topic": "orders", "endpoint": "op", "group": "og", "deleteDeadLetters": true, "operationTimeout": "1h"}]}`,
+			{"topic": "orders", "endpoint": "op", "group": "og", "deleteDeadLetters": true, "operationTimeout": "1h", "byteValues": true}]}`,
 	})
 	cfg, err := configFrom(env)
 	require.NoError(t, err)
@@ -617,7 +667,11 @@ func TestReport(t *testing.T) {
 	require.Regexp(t, `service +KafkaMessageReceiver \(from defaults\)`, report)
 	require.Regexp(t, `operation +receive \(from defaults\)`, report)
 	require.Contains(t, report, `Topic "events": Send messages that can't be delivered (a value that isn't valid UTF-8, or too large for an operation's input) to the topic "events-dlq".`)
-	require.Contains(t, report, `Topic "orders": Delete messages that can't be delivered`)
+	require.Contains(t, report, `Topic "orders": Delete messages that can't be delivered (too large for an operation's input):`)
+	require.Regexp(t, `byteValues +false \(default\)`, report)
+	require.Regexp(t, `byteValues +true\n`, report)
+	require.Contains(t, report, `Topic "orders": Read one message at a time and start one standalone Nexus operation for it, `+
+		`KafkaMessageReceiver/receive through the endpoint "op", whose input is {"valueBytes": ...}, the message's value as bytes, base64 in JSON, allowed 1h0m0s to complete`)
 	require.Contains(t, report, `Topic "events": Read one message at a time and start one standalone Nexus operation for it, `+
 		`KafkaMessageReceiver/receive through the endpoint "ep", whose input is {"value": ...}, the message's value as a string, allowed 2h0m0s to complete, then commit it.`)
 	require.Contains(t, report, `Topic "events": A message read again after a crash or a rebalance gets the same operation ID, `+

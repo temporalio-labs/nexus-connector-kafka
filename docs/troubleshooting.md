@@ -95,7 +95,8 @@ temporal nexus operation list --namespace connectors \
 
 Only messages that can't be sent go there: a value that isn't valid UTF-8 text (such as Avro or
 Protobuf bytes), or one too large for an operation. The `dead-letter-reason` header says which. To
-deliver binary values, write them as text, such as JSON or base64. Failures inside your receiver
+deliver binary values, set the consumer's `byteValues` to `true`: the receiver then gets every
+value as bytes, in `valueBytes`. Failures inside your receiver
 never go there: see [A receiver's operation failed](#a-receivers-operation-failed).
 
 If a dead letter is over the dead-letter topic's `max.message.bytes`, it is written without the

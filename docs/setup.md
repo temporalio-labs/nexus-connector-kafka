@@ -21,8 +21,9 @@ consumer group and starts one Nexus operation per message, through the consumer'
 ### 1. Implement the receiver
 
 Implement `KafkaMessageReceiver.receive`, a Nexus service you write in any Temporal SDK. Its input
-is `ReceiveInput`, one field, `value`: the message's value as a string (`""` for an empty or null
-value). Its output, `ReceiveOutput`, is empty. The schema is in
+is `ReceiveInput`: the message's value as a string in `value`, or, if the consumer sets
+`byteValues` to `true`, as bytes in `valueBytes` (base64 in JSON). Never both; an empty or null
+value is `""` in either. Its output, `ReceiveOutput`, is empty. The schema is in
 [`clients/kafka.nexusrpc.yaml`](../clients/kafka.nexusrpc.yaml); generated types are in [`clients/`](../clients/README.md).
 [`test/inboundreceiver/main.go`](../test/inboundreceiver/main.go) is a working Go example to copy.
 
@@ -34,8 +35,8 @@ value). Its output, `ReceiveOutput`, is empty. The schema is in
 
 ### 2. Create the dead-letter topics
 
-Messages that can't be delivered (a value that isn't valid UTF-8 text, or one too large for an
-operation) go to a dead-letter topic. Create one in Kafka, or set the consumer's
+Messages that can't be delivered (one too large for an operation, or, without `byteValues`, a
+value that isn't valid UTF-8 text) go to a dead-letter topic. Create one in Kafka, or set the consumer's
 `deleteDeadLetters` to `true` to log and skip them instead. Consumers can share a dead-letter topic.
 
 ### 3. Create the Nexus endpoints
@@ -244,13 +245,14 @@ The fields (generated from `setup/consumers.go` with `make docs`):
 | Field | In `defaults` | Default | Meaning |
 |---|---|---|---|
 | `topic` | no: on each consumer | required | The topic to stream. Each topic is in one consumer only. |
-| `endpoint` | no: on each consumer | required | The Nexus endpoint the consumer delivers messages to, one operation per message. It routes to the receiver you implement, `KafkaMessageReceiver.receive`, whose input is `{"value": ...}`, the message's value as a string and nothing else. |
+| `endpoint` | no: on each consumer | required | The Nexus endpoint the consumer delivers messages to, one operation per message. It routes to the receiver you implement, `KafkaMessageReceiver.receive`, whose input is the message's value and nothing else (see `byteValues`). |
 | `group` | no: on each consumer | required | The consumer group the consumer joins, used as is. Inbound Connectors with the same group share the topic's partitions. Don't share it with any other consumer, or with an Inbound Connector in another environment; no two consumers may use the same group. |
 | `service` | yes | required | The Nexus service the receiver serves, such as `KafkaMessageReceiver`, the contract's name. Set it on the consumer or in `defaults`. |
-| `operation` | yes | required | The operation started for each message, such as `receive`, the contract's name. Its input is `{"value": ...}`, the message's value as a string; its output is ignored. Set it on the consumer or in `defaults`. |
+| `operation` | yes | required | The operation started for each message, such as `receive`, the contract's name. Its input is the message's value (see `byteValues`); its output is ignored. Set it on the consumer or in `defaults`. |
 | `startFrom` | yes | `oldest` | Where a partition starts when the consumer group has no committed offset for it, or its committed offset is no longer in the partition (retention removed it, or the topic was created again; a warning says so): `oldest`, every message still in the topic, or `newest`, only messages written from then on. `newest` is for the group's first start: once the group has a committed offset on any partition of the topic, a partition with none (one added since) starts at `oldest`, so nothing written to it is skipped. See [How it works](how-it-works.md#where-reading-starts). |
-| `deadLetterTopic` | yes | none | An existing topic, not one any consumer streams, for messages that can't be delivered: a value that isn't valid UTF-8, or one too large for an operation's input. Set this or `deleteDeadLetters`, not both. On a consumer, either one replaces the other from `defaults`. |
-| `deleteDeadLetters` | yes | `false` | `true` to log and skip messages that can't be delivered (a value that isn't valid UTF-8, or too large), instead of writing them to `deadLetterTopic`. |
+| `deadLetterTopic` | yes | none | An existing topic, not one any consumer streams, for messages that can't be delivered: one too large for an operation's input, or, unless `byteValues` is `true`, a value that isn't valid UTF-8. Set this or `deleteDeadLetters`, not both. On a consumer, either one replaces the other from `defaults`. |
+| `deleteDeadLetters` | yes | `false` | `true` to log and skip messages that can't be delivered (too large, or a value that isn't valid UTF-8), instead of writing them to `deadLetterTopic`. |
+| `byteValues` | yes | `false` | `true` to deliver each value as bytes, `{"valueBytes": ...}` (base64 in JSON), so any value can be delivered; a null (tombstone) or empty value arrives as `""`. `false` delivers it as text, `{"value": ...}`, and sends a value that isn't valid UTF-8 to the dead-letter topic. |
 | `operationTimeout` | yes | `"24h"` | How long each operation may take, such as `"30m"` or `"24h"`. At least `"1s"`. |
 <!-- consumers:end -->
 

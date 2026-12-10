@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -176,6 +178,20 @@ func TestTest_ReadsTheLastMessage(t *testing.T) {
 	}
 }
 
+// A key, value or header is shown cut to maxShown bytes, at the start of a character, saying how
+// long it is; one that isn't UTF-8 as base64, cut the same way.
+func TestText_CutsLongValues(t *testing.T) {
+	require.Equal(t, "short", text([]byte("short")))
+	require.Equal(t, strings.Repeat("a", maxShown), text([]byte(strings.Repeat("a", maxShown))))
+	long := strings.Repeat("a", maxShown-1) + "é" + strings.Repeat("b", 5<<20)
+	require.Equal(t, strings.Repeat("a", maxShown-1)+fmt.Sprintf("... (%d bytes in all)", len(long)), text([]byte(long)))
+	bin := bytes.Repeat([]byte{0xff}, 5<<20)
+	got := text(bin)
+	require.True(t, strings.HasPrefix(got, "(base64) /////"))
+	require.True(t, strings.HasSuffix(got, fmt.Sprintf("... (%d bytes in all)", len(bin))))
+	require.Less(t, len(got), maxShown+50)
+}
+
 // A Kafka failure shows its whole error, for each topic.
 func TestTest_ShowsTheWholeError(t *testing.T) {
 	programs := ct.WithTemporalTimeout(programs, time.Second)
@@ -198,16 +214,17 @@ func TestTest_InboundConsumers(t *testing.T) {
 		"KAFKA_BROKERS": brokers, "TEMPORAL_ADDRESS": "127.0.0.1:1", "TEMPORAL_NAMESPACE": "connectors",
 		"INBOUND_CONFIG": `{"defaults": {"deadLetterTopic": "orders-dlq", "service": "KafkaMessageReceiver", "operation": "receive"}, "consumers": [
 			{"topic": "orders", "endpoint": "ep", "group": "orders-reader"},
-			{"topic": "customers", "endpoint": "ep2", "group": "customers-reader", "deleteDeadLetters": true}]}`,
+			{"topic": "customers", "endpoint": "ep2", "group": "customers-reader", "deleteDeadLetters": true, "byteValues": true}]}`,
 	}}
 	_, resp := ct.PostTest(t, h, req)
 	r := ct.CheckTitled(t, resp, "Consumers")
 	require.Empty(t, r.Problems)
 	require.Equal(t, `Consumer 0: topic "orders" to endpoint "ep" (KafkaMessageReceiver/receive), group "orders-reader", `+
-		`start from oldest, one operation per message (input: {"value": ...}, its value as a string), operations allowed 24h0m0s, `+
+		`start from oldest, one operation per message (input: {"value": ...}, the message's value as a string), operations allowed 24h0m0s, `+
 		`dead letters to "orders-dlq".`, r.Passed[0])
 	require.Contains(t, r.Passed[1], `Consumer 1: topic "customers" to endpoint "ep2"`)
 	require.Contains(t, r.Passed[1], "dead letters deleted")
+	require.Contains(t, r.Passed[1], `(input: {"valueBytes": ...}, the message's value as bytes, base64 in JSON)`)
 	require.Contains(t, strings.Join(r.Passed, "\n"), `found the dead-letter topic "orders-dlq"`)
 	require.Contains(t, strings.Join(r.Passed, "\n"), `found the topic "customers"`)
 

@@ -33,8 +33,19 @@ type WriterInput struct {
 	Endpoint string
 	// Topic is the topic to write to: one the endpoint's Outbound Connector allows.
 	Topic string
-	// Message is the message to write.
+	// Message is the message to write, as text (WriteInput.Value), unless Bytes is set.
 	Message string
+	// Bytes, if not nil, is the message to write as bytes (WriteInput.ValueBytes) instead.
+	Bytes []byte
+}
+
+// writeInput is the write operation's input for in: Bytes as valueBytes if set, else Message as
+// value. A write takes exactly one of them.
+func (in WriterInput) writeInput() kafkaapi.WriteInput {
+	if in.Bytes != nil {
+		return kafkaapi.WriteInput{Topic: in.Topic, ValueBytes: in.Bytes}
+	}
+	return kafkaapi.WriteInput{Topic: in.Topic, Value: &in.Message}
 }
 
 // writeOptions are both workflows' Nexus operation options. A failed write is retried by the
@@ -43,18 +54,18 @@ type WriterInput struct {
 // the pending Nexus operation, has the reason.
 var writeOptions = workflow.NexusOperationOptions{ScheduleToCloseTimeout: 15 * time.Minute}
 
-// WriterWorkflow writes in.Message to in.Topic with the calling plugin, through the endpoint its
+// WriterWorkflow writes in.Message (or in.Bytes) to in.Topic with the calling plugin, through the endpoint its
 // worker's kafkacaller.Plugin holds. It runs once and finishes:
 // one write operation for the message.
 func WriterWorkflow(ctx workflow.Context, in WriterInput) (kafkaapi.WriteOutput, error) {
-	return kafkacaller.Write(ctx, kafkaapi.WriteInput{Topic: in.Topic, Value: in.Message}, writeOptions)
+	return kafkacaller.Write(ctx, in.writeInput(), writeOptions)
 }
 
 // DirectWriterWorkflow is WriterWorkflow without the calling plugin: it calls the write operation
 // with a Nexus client on in.Endpoint, as a caller in any language would.
 func DirectWriterWorkflow(ctx workflow.Context, in WriterInput) (kafkaapi.WriteOutput, error) {
 	kafkaService := workflow.NewNexusClient(in.Endpoint, kafkaapi.KafkaService.ServiceName)
-	write := kafkaapi.WriteInput{Topic: in.Topic, Value: in.Message}
+	write := in.writeInput()
 	var out kafkaapi.WriteOutput
 	err := kafkaService.ExecuteOperation(ctx, kafkaapi.KafkaService.Write, write, writeOptions).Get(ctx, &out)
 	return out, err

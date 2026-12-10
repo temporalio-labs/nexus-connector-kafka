@@ -16,5 +16,9 @@ To use one, import the Go package or copy its folder into your project; [Calling
 nexgen's [SDK requirements](https://github.com/temporalio/nexgen/tree/v0.2.13#sdk-requirements).
 Without a client, send the input as JSON matching the contract.
 
+`WriteInput` takes exactly one of `value` (text) and `valueBytes` (bytes); the generated types
+make both optional, so the Outbound Connector, not the client, refuses both or neither. Likewise
+`ReceiveInput` holds exactly one, as the consumer's `byteValues` says.
+
 The contract's `fqn` fields pin the service and operation names on the wire. Changing its fields
 changes the wire format, so callers and receivers must regenerate.

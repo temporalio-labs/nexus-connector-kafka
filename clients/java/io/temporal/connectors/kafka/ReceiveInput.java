@@ -19,23 +19,36 @@ import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 
 /**
- * One message read from Kafka: only its value. Messages whose value is not valid UTF-8
- * are not delivered; they go to the dead-letter topic.
+ * One message read from Kafka: only its value, in exactly one of value or valueBytes,
+ * as the consumer's byteValues setting says. With byteValues false (the default), a
+ * message whose value is not valid UTF-8 is not delivered; it goes to the dead-letter
+ * topic.
  */
 @JsonSerialize(using = ReceiveInput.Serializer.class)
 @JsonDeserialize(using = ReceiveInput.Deserializer.class)
 public final class ReceiveInput {
-    private final String value;
+    private final @Nullable String value;
+    private final byte @Nullable [] valueBytes;
 
-    public ReceiveInput(String value) {
+    public ReceiveInput(@Nullable String value, byte @Nullable [] valueBytes) {
         this.value = value;
+        this.valueBytes = valueBytes;
     }
 
     /**
-     * The message's value as text; empty for a null (tombstone) or empty value
+     * The message's value as text, when the consumer's byteValues is false; empty for a
+     * null (tombstone) or empty value
      */
-    public String getValue() {
+    public @Nullable String getValue() {
         return value;
+    }
+
+    /**
+     * The message's value as bytes, base64 in JSON, when the consumer's byteValues is
+     * true; empty for a null (tombstone) or empty value
+     */
+    public byte @Nullable [] getValueBytes() {
+        return valueBytes;
     }
 
     @Override
@@ -47,18 +60,20 @@ public final class ReceiveInput {
             return false;
         }
         ReceiveInput that = (ReceiveInput) other;
-        return Objects.equals(this.value, that.value);
+        return Objects.equals(this.value, that.value)
+            && java.util.Arrays.equals(this.valueBytes, that.valueBytes);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(value);
+        return Objects.hash(value, java.util.Arrays.hashCode(valueBytes));
     }
 
     @Override
     public String toString() {
         return "ReceiveInput{"
             + "value=" + value
+            + ", valueBytes=" + java.util.Arrays.toString(valueBytes)
             + "}";
     }
 
@@ -68,17 +83,12 @@ public final class ReceiveInput {
             JsonGenerator target = gen;
             com.fasterxml.jackson.databind.util.TokenBuffer pending = new com.fasterxml.jackson.databind.util.TokenBuffer(gen.getCodec(), false);
             gen = pending;
-            List<Violation> violations = new ArrayList<>();
-            if (value.value == null) {
-                violations.add(new Violation("value", "required"));
-            }
-            if (!violations.isEmpty()) {
-                // TODO: Use PayloadValidationException.newPayloadValidationException once it is available in an SDK release.
-                throw ApplicationFailure.newNonRetryableFailure("Payload validation failed", "PayloadValidationError", violations);
-            }
             gen.writeStartObject();
             if (value.value != null) {
                 gen.writeStringField("value", value.value);
+            }
+            if (value.valueBytes != null) {
+                gen.writeStringField("valueBytes", Base64Support.formatBase64(value.valueBytes));
             }
             gen.writeEndObject();
             pending.serialize(target);
@@ -101,6 +111,7 @@ public final class ReceiveInput {
                 String path = Violation.memberPath(key);
                 switch (key) {
                     case "value":
+                    case "valueBytes":
                         break;
                     default:
                         violations.add(new Violation(path, "unknown field"));
@@ -110,7 +121,6 @@ public final class ReceiveInput {
             {
                 JsonNode field = node.get("value");
                 if (field == null) {
-                    violations.add(new Violation("value", "required"));
                 } else if (field.isNull()) {
                     violations.add(new Violation("value", "explicit null not allowed"));
                 } else {
@@ -121,11 +131,25 @@ public final class ReceiveInput {
                     }
                 }
             }
+            byte[] valueBytes = null;
+            {
+                JsonNode field = node.get("valueBytes");
+                if (field == null) {
+                } else if (field.isNull()) {
+                    violations.add(new Violation("valueBytes", "explicit null not allowed"));
+                } else {
+                    if (!field.isTextual()) {
+                        violations.add(new Violation("valueBytes", "expected string"));
+                    } else {
+                        valueBytes = Base64Support.parseBase64(field.textValue(), "valueBytes", violations);
+                    }
+                }
+            }
             if (!violations.isEmpty()) {
                 // TODO: Use PayloadValidationException.newPayloadValidationException once it is available in an SDK release.
                 throw ApplicationFailure.newNonRetryableFailure("Payload validation failed", "PayloadValidationError", violations);
             }
-            return new ReceiveInput(value);
+            return new ReceiveInput(value, valueBytes);
         }
     }
 }

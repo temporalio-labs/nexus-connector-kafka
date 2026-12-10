@@ -31,11 +31,17 @@ var KafkaMessageReceiver = struct {
 	Receive:     nexus.NewOperationReference[ReceiveInput, ReceiveOutput]("receive"),
 }
 
-// ReceiveInput One message read from Kafka: only its value. Messages whose value is not
-// valid UTF-8 are not delivered; they go to the dead-letter topic.
+// ReceiveInput One message read from Kafka: only its value, in exactly one of value or
+// valueBytes, as the consumer's byteValues setting says. With byteValues false (the
+// default), a message whose value is not valid UTF-8 is not delivered; it goes to the
+// dead-letter topic.
 type ReceiveInput struct {
-	// Value The message's value as text; empty for a null (tombstone) or empty value
-	Value string `json:"value"`
+	// Value The message's value as text, when the consumer's byteValues is false; empty
+	// for a null (tombstone) or empty value
+	Value *string `json:"value,omitempty"`
+	// ValueBytes The message's value as bytes, base64 in JSON, when the consumer's
+	// byteValues is true; empty for a null (tombstone) or empty value
+	ValueBytes []byte `json:"valueBytes,omitempty"`
 }
 
 // Validate checks m against every constraint and returns a PayloadValidationError
@@ -58,7 +64,7 @@ func (m *ReceiveInput) UnmarshalJSON(data []byte) error {
 	var errs []Violation
 	for k := range all {
 		switch k {
-		case "value":
+		case "value", "valueBytes":
 		default:
 			errs = append(errs, Violation{memberPath(k), "unknown field"})
 		}
@@ -70,8 +76,13 @@ func (m *ReceiveInput) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	_ = get
-	if v, ok := parseStringField(get("value"), "value", true, false, &errs); ok {
-		m.Value = v
+	if v, ok := parseStringField(get("value"), "value", false, false, &errs); ok {
+		m.Value = &v
+	}
+	if s, ok := parseStringField(get("valueBytes"), "valueBytes", false, false, &errs); ok {
+		if v, ok := decodeBase64("valueBytes", s, _nexgenJsonSchemaBase64ContentEncoding, &errs); ok {
+			m.ValueBytes = v
+		}
 	}
 	if len(errs) > 0 {
 		return newPayloadValidationError(errs)
@@ -85,7 +96,12 @@ func (m ReceiveInput) MarshalJSON() ([]byte, error) {
 	var errs []Violation
 	addViolations(&errs, m.Validate())
 	out := map[string]json.RawMessage{}
-	marshalField(out, "value", m.Value, &errs)
+	if m.Value != nil {
+		marshalField(out, "value", *m.Value, &errs)
+	}
+	if m.ValueBytes != nil {
+		marshalField(out, "valueBytes", encodeBase64(m.ValueBytes), &errs)
+	}
 	if len(errs) > 0 {
 		return nil, newPayloadValidationError(errs)
 	}
@@ -222,8 +238,13 @@ type WriteInput struct {
 	// (KAFKA_TOPICS)
 	Topic string `json:"topic"`
 	// Value The message's value as text, written to Kafka as its UTF-8 bytes; an empty
-	// string writes an empty value
-	Value string `json:"value"`
+	// string writes an empty value. Set exactly one of value and valueBytes: the Outbound
+	// Connector refuses both or neither as a bad request
+	Value *string `json:"value,omitempty"`
+	// ValueBytes The message's value as bytes, base64 in JSON, written to Kafka exactly;
+	// use it for a value that isn't text. Set exactly one of value and valueBytes: the
+	// Outbound Connector refuses both or neither as a bad request
+	ValueBytes []byte `json:"valueBytes,omitempty"`
 }
 
 // Validate checks m against every constraint and returns a PayloadValidationError
@@ -249,7 +270,7 @@ func (m *WriteInput) UnmarshalJSON(data []byte) error {
 	var errs []Violation
 	for k := range all {
 		switch k {
-		case "topic", "value":
+		case "topic", "value", "valueBytes":
 		default:
 			errs = append(errs, Violation{memberPath(k), "unknown field"})
 		}
@@ -267,8 +288,13 @@ func (m *WriteInput) UnmarshalJSON(data []byte) error {
 			errs = append(errs, Violation{"topic", fmt.Sprintf("must have length >= 1, got %d", n)})
 		}
 	}
-	if v, ok := parseStringField(get("value"), "value", true, false, &errs); ok {
-		m.Value = v
+	if v, ok := parseStringField(get("value"), "value", false, false, &errs); ok {
+		m.Value = &v
+	}
+	if s, ok := parseStringField(get("valueBytes"), "valueBytes", false, false, &errs); ok {
+		if v, ok := decodeBase64("valueBytes", s, _nexgenJsonSchemaBase64ContentEncoding, &errs); ok {
+			m.ValueBytes = v
+		}
 	}
 	if len(errs) > 0 {
 		return newPayloadValidationError(errs)
@@ -283,7 +309,12 @@ func (m WriteInput) MarshalJSON() ([]byte, error) {
 	addViolations(&errs, m.Validate())
 	out := map[string]json.RawMessage{}
 	marshalField(out, "topic", m.Topic, &errs)
-	marshalField(out, "value", m.Value, &errs)
+	if m.Value != nil {
+		marshalField(out, "value", *m.Value, &errs)
+	}
+	if m.ValueBytes != nil {
+		marshalField(out, "valueBytes", encodeBase64(m.ValueBytes), &errs)
+	}
 	if len(errs) > 0 {
 		return nil, newPayloadValidationError(errs)
 	}

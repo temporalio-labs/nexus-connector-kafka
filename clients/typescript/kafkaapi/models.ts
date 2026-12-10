@@ -7,14 +7,22 @@ import * as __nexgenDefinitions from "./definitions";
 
 
 /**
- * One message read from Kafka: only its value. Messages whose value is not valid UTF-8
- * are not delivered; they go to the dead-letter topic.
+ * One message read from Kafka: only its value, in exactly one of value or valueBytes,
+ * as the consumer's byteValues setting says. With byteValues false (the default), a
+ * message whose value is not valid UTF-8 is not delivered; it goes to the dead-letter
+ * topic.
  */
 export interface ReceiveInput {
   /**
-   * The message's value as text; empty for a null (tombstone) or empty value
+   * The message's value as text, when the consumer's byteValues is false; empty for a
+   * null (tombstone) or empty value
    */
-  value: string;
+  value?: string;
+  /**
+   * The message's value as bytes, base64 in JSON, when the consumer's byteValues is
+   * true; empty for a null (tombstone) or empty value
+   */
+  valueBytes?: Uint8Array;
 }
 
 /**
@@ -52,9 +60,16 @@ export interface WriteInput {
   topic: string;
   /**
    * The message's value as text, written to Kafka as its UTF-8 bytes; an empty string
-   * writes an empty value
+   * writes an empty value. Set exactly one of value and valueBytes: the Outbound
+   * Connector refuses both or neither as a bad request
    */
-  value: string;
+  value?: string;
+  /**
+   * The message's value as bytes, base64 in JSON, written to Kafka exactly; use it for
+   * a value that isn't text. Set exactly one of value and valueBytes: the Outbound
+   * Connector refuses both or neither as a bad request
+   */
+  valueBytes?: Uint8Array;
 }
 
 /**
@@ -70,10 +85,10 @@ export const receiveInputTransferTypeConverter = new class implements TransferTy
       throw createPayloadValidationError([{ path: '', reason: 'expected object' }]);
     }
   
-    let value: string = undefined as unknown as string;
-    if (!Object.prototype.hasOwnProperty.call(raw, "value") || raw["value"] === null) {
-      violations.push({ path: "value", reason: 'required' });
-    } else {
+    let value: string | undefined = undefined as unknown as string | undefined;
+    if (Object.prototype.hasOwnProperty.call(raw, "value") && raw["value"] === null) {
+      violations.push({ path: "value", reason: 'explicit null not allowed' });
+    } else if (Object.prototype.hasOwnProperty.call(raw, "value")) {
       if (typeof raw["value"] !== 'string') {
         violations.push({ path: "value", reason: 'expected string' });
       } else {
@@ -81,8 +96,22 @@ export const receiveInputTransferTypeConverter = new class implements TransferTy
       }
     }
   
+    let valueBytes: Uint8Array | undefined = undefined as unknown as Uint8Array | undefined;
+    if (Object.prototype.hasOwnProperty.call(raw, "valueBytes") && raw["valueBytes"] === null) {
+      violations.push({ path: "valueBytes", reason: 'explicit null not allowed' });
+    } else if (Object.prototype.hasOwnProperty.call(raw, "valueBytes")) {
+      if (typeof raw["valueBytes"] !== 'string') {
+        violations.push({ path: "valueBytes", reason: 'expected string' });
+      } else {
+        const parsed = __nexgenDefinitions.base64ToBytes(raw["valueBytes"], "valueBytes", violations);
+        if (parsed !== undefined) {
+          valueBytes = parsed;
+        }
+      }
+    }
+  
     for (const key of Object.keys(raw)) {
-      if (key !== "value") {
+      if (key !== "value" && key !== "valueBytes") {
         violations.push({ path: __nexgenDefinitions.memberPath(key), reason: 'unknown field' });
       }
     }
@@ -90,7 +119,13 @@ export const receiveInputTransferTypeConverter = new class implements TransferTy
     if (violations.length) {
       throw createPayloadValidationError(violations);
     }
-    const out: ReceiveInput = { value };
+    const out: ReceiveInput = {  };
+    if (value !== undefined) {
+      out.value = value;
+    }
+    if (valueBytes !== undefined) {
+      out.valueBytes = valueBytes;
+    }
     return out;
   }
 
@@ -101,13 +136,28 @@ export const receiveInputTransferTypeConverter = new class implements TransferTy
     }
     const violations: __nexgenDefinitions.Violation[] = [];
     const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-    if (value.value === undefined || value.value === null) {
-      violations.push({ path: "value", reason: 'required' });
-    } else {
-      if (!(typeof value.value === 'string')) {
-        violations.push({ path: "value", reason: 'expected string' });
+    if (value.value !== undefined) {
+      if (value.value === null) {
+        violations.push({ path: "value", reason: 'explicit null not allowed' });
+      } else {
+        if (!(typeof value.value === 'string')) {
+          violations.push({ path: "value", reason: 'expected string' });
+        }
+        out["value"] = value.value;
       }
-      out["value"] = value.value;
+    }
+    if (value.valueBytes !== undefined) {
+      if (value.valueBytes === null) {
+        violations.push({ path: "valueBytes", reason: 'explicit null not allowed' });
+      } else {
+        const valueBytesViolationCount = violations.length;
+        if (!(value.valueBytes instanceof Uint8Array)) {
+          violations.push({ path: "valueBytes", reason: 'expected bytes' });
+        }
+        if (violations.length === valueBytesViolationCount) {
+          out["valueBytes"] = __nexgenDefinitions.bytesToBase64(value.valueBytes);
+        }
+      }
     }
     if (violations.length) {
       throw createPayloadValidationError(violations);
@@ -240,10 +290,10 @@ export const writeInputTransferTypeConverter = new class implements TransferType
       }
     }
   
-    let value: string = undefined as unknown as string;
-    if (!Object.prototype.hasOwnProperty.call(raw, "value") || raw["value"] === null) {
-      violations.push({ path: "value", reason: 'required' });
-    } else {
+    let value: string | undefined = undefined as unknown as string | undefined;
+    if (Object.prototype.hasOwnProperty.call(raw, "value") && raw["value"] === null) {
+      violations.push({ path: "value", reason: 'explicit null not allowed' });
+    } else if (Object.prototype.hasOwnProperty.call(raw, "value")) {
       if (typeof raw["value"] !== 'string') {
         violations.push({ path: "value", reason: 'expected string' });
       } else {
@@ -251,8 +301,22 @@ export const writeInputTransferTypeConverter = new class implements TransferType
       }
     }
   
+    let valueBytes: Uint8Array | undefined = undefined as unknown as Uint8Array | undefined;
+    if (Object.prototype.hasOwnProperty.call(raw, "valueBytes") && raw["valueBytes"] === null) {
+      violations.push({ path: "valueBytes", reason: 'explicit null not allowed' });
+    } else if (Object.prototype.hasOwnProperty.call(raw, "valueBytes")) {
+      if (typeof raw["valueBytes"] !== 'string') {
+        violations.push({ path: "valueBytes", reason: 'expected string' });
+      } else {
+        const parsed = __nexgenDefinitions.base64ToBytes(raw["valueBytes"], "valueBytes", violations);
+        if (parsed !== undefined) {
+          valueBytes = parsed;
+        }
+      }
+    }
+  
     for (const key of Object.keys(raw)) {
-      if (key !== "topic" && key !== "value") {
+      if (key !== "topic" && key !== "value" && key !== "valueBytes") {
         violations.push({ path: __nexgenDefinitions.memberPath(key), reason: 'unknown field' });
       }
     }
@@ -260,7 +324,13 @@ export const writeInputTransferTypeConverter = new class implements TransferType
     if (violations.length) {
       throw createPayloadValidationError(violations);
     }
-    const out: WriteInput = { topic, value };
+    const out: WriteInput = { topic };
+    if (value !== undefined) {
+      out.value = value;
+    }
+    if (valueBytes !== undefined) {
+      out.valueBytes = valueBytes;
+    }
     return out;
   }
 
@@ -286,13 +356,28 @@ export const writeInputTransferTypeConverter = new class implements TransferType
       }
       out["topic"] = value.topic;
     }
-    if (value.value === undefined || value.value === null) {
-      violations.push({ path: "value", reason: 'required' });
-    } else {
-      if (!(typeof value.value === 'string')) {
-        violations.push({ path: "value", reason: 'expected string' });
+    if (value.value !== undefined) {
+      if (value.value === null) {
+        violations.push({ path: "value", reason: 'explicit null not allowed' });
+      } else {
+        if (!(typeof value.value === 'string')) {
+          violations.push({ path: "value", reason: 'expected string' });
+        }
+        out["value"] = value.value;
       }
-      out["value"] = value.value;
+    }
+    if (value.valueBytes !== undefined) {
+      if (value.valueBytes === null) {
+        violations.push({ path: "valueBytes", reason: 'explicit null not allowed' });
+      } else {
+        const valueBytesViolationCount = violations.length;
+        if (!(value.valueBytes instanceof Uint8Array)) {
+          violations.push({ path: "valueBytes", reason: 'expected bytes' });
+        }
+        if (violations.length === valueBytesViolationCount) {
+          out["valueBytes"] = __nexgenDefinitions.bytesToBase64(value.valueBytes);
+        }
+      }
     }
     if (violations.length) {
       throw createPayloadValidationError(violations);

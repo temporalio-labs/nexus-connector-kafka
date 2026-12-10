@@ -115,6 +115,7 @@ func newReader(cfg config, consumer setup.Consumer, sender nexussend.Sender, dea
 		group:             consumer.Group,
 		deadLetterTopic:   consumer.DeadLetterTopic,
 		deleteDeadLetters: consumer.DeleteDeadLetters,
+		byteValues:        consumer.ByteValues,
 		logger:            logger,
 		retryDelay:        nexussend.Backoff,
 		rejoinDelay:       rejoinBackoff,

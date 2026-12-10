@@ -39,8 +39,12 @@ $defs:
         description: "The topic to write to. It must be one the Outbound Connector allows (KAFKA_TOPICS)"
       value:
         type: string
-        description: "The message's value as text, written to Kafka as its UTF-8 bytes; an empty string writes an empty value"
-    required: [topic, value]
+        description: "The message's value as text, written to Kafka as its UTF-8 bytes; an empty string writes an empty value. Set exactly one of value and valueBytes: the Outbound Connector refuses both or neither as a bad request"
+      valueBytes:
+        type: string
+        contentEncoding: base64
+        description: "The message's value as bytes, base64 in JSON, written to Kafka exactly; use it for a value that isn't text. Set exactly one of value and valueBytes: the Outbound Connector refuses both or neither as a bad request"
+    required: [topic]
     additionalProperties: false
 
   WriteOutput:
@@ -64,12 +68,15 @@ $defs:
 
   ReceiveInput:
     type: object
-    description: "One message read from Kafka: only its value. Messages whose value is not valid UTF-8 are not delivered; they go to the dead-letter topic."
+    description: "One message read from Kafka: only its value, in exactly one of value or valueBytes, as the consumer's byteValues setting says. With byteValues false (the default), a message whose value is not valid UTF-8 is not delivered; it goes to the dead-letter topic."
     properties:
       value:
         type: string
-        description: "The message's value as text; empty for a null (tombstone) or empty value"
-    required: [value]
+        description: "The message's value as text, when the consumer's byteValues is false; empty for a null (tombstone) or empty value"
+      valueBytes:
+        type: string
+        contentEncoding: base64
+        description: "The message's value as bytes, base64 in JSON, when the consumer's byteValues is true; empty for a null (tombstone) or empty value"
     additionalProperties: false
 
   ReceiveOutput:
