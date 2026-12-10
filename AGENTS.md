@@ -10,7 +10,7 @@ full user-facing documentation; this file has what you need to act, and the mist
 | [`docs/clients.md`](docs/clients.md) | The contract, and generating typed clients for Go, Python, TypeScript, and Java. |
 | [`docs/how-it-works.md`](docs/how-it-works.md) | Folders, the contract, the Outbound Connector and the Inbound Connector in depth, cost, possible future changes. |
 | [`docs/encryption.md`](docs/encryption.md) | Encrypting every payload with the user's codec (codec server or compiled in), what is and isn't encrypted, the encrypted demo. |
-| [`docs/troubleshooting.md`](docs/troubleshooting.md) | Startup diagnostics, errors, consumer group rules, known limitations. |
+| [`docs/troubleshooting.md`](docs/troubleshooting.md) | Problems by symptom: startup, stalled streams, dead letters, consumer groups, encryption, logs. |
 | [`RELEASING.md`](RELEASING.md) | Releasing a version: bump `version/version.go`, then the Prepare release and Publish release workflows. |
 
 ## What this is
@@ -119,7 +119,8 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    | `INBOUND_CONFIG` or `INBOUND_CONFIG_FILE` | The consumers from step 5. |
    | `TEMPORAL_NAMESPACE` | The Inbound Connector's namespace, such as `connectors`. Required (or the profile file's `namespace`). |
 
-   Optional: `INBOUND_STATUS_INTERVAL` (`5m`), `KAFKA_CLIENT_LOG_LEVEL` (`warn`). `docs/setup.md`
+   Optional: `INBOUND_STATUS_INTERVAL` (`5m`), `KAFKA_CLIENT_LOG_LEVEL` (`warn`), `LOG_LEVEL`
+   (`info`), `LOG_FORMAT` (`text` or `json`). `docs/setup.md`
    lists every variable. It starts no consumer until Kafka has every consumer's topic and dead-letter
    topic.
 7. **Scale out** by running more Inbound Connectors with the same consumers, up to one per partition.
@@ -596,6 +597,11 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 - `temporalclient.Options(env)`: envconfig from env (TEMPORAL_* and the profile file), an error
   if neither sets the namespace (no default), then `codec.Apply`. `Section` is the report's Temporal section.
 - `report`: `Format`, `Section`, `Setting`, `Env` (marks defaults) for the startup reports.
+- `logging`: `LOG_LEVEL` and `LOG_FORMAT` (`Section`, in both programs' settings, so `Load` reports
+  a bad value), `New`, and `Install` (`slog.SetDefault`, stderr), called first by the Inbound
+  Connector's `main` and `nexushost.Main`. `startup.Temporal` gives the client
+  `log.NewStructuredLogger(s.Logger)`, so SDK lines share the format. The startup report and the
+  can't-start problems are written to stderr as plain text, not through slog.
 - `deadline`: a call's time limit, for Outbound Connectors whose calls run as standalone
   activities. This repo's Outbound Connector doesn't use it.
 - `settings`: `Program`, `Load(env)`, `Define`/`Typed`, `Env` (`OS()` or `Map`), and `Markdown` for

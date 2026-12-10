@@ -3,12 +3,9 @@
 How to configure and run the Kafka connector's two programs, the Inbound Connector and the Outbound
 Connector. To try both locally first, with a dev server and Docker Kafka, see [Testing](testing.md).
 
-Most settings have defaults you can keep. Two things help you get the rest right:
-
-- **The setup page** tests your configuration before you run anything: run `make configui` and open
-  <http://localhost:8090>. See [Test your settings](#test-your-settings).
-- **Startup checks.** Each program checks all its settings when it starts, and won't start if
-  anything is wrong. It lists every problem at once, so you can fix them in one go.
+Most settings have defaults you can keep. The [setup page](#test-your-settings) tests your
+configuration before you run anything, and each program checks its settings at startup and lists
+every problem at once.
 
 ## Prerequisites
 
@@ -123,6 +120,12 @@ temporal operator nexus endpoint create \
 Then call it from a workflow: [with the Go plugin](calling-with-plugin.md) or [through
 Nexus](calling-nexus.md).
 
+## Check it works
+
+Send a message and see it arrive: [Testing](testing.md) demo steps
+[5](testing.md#5-write-a-message-and-watch-it-arrive-terminal-6) and
+[8](testing.md#8-write-to-each-topic-terminal-6). If something fails: [Troubleshooting](troubleshooting.md).
+
 ## Starting Temporal
 
 The Inbound Connector's namespace needs standalone Nexus operations. On a dev server:
@@ -188,8 +191,8 @@ Both programs connect to Temporal the way the `temporal` CLI does: set `TEMPORAL
 namespace's gRPC endpoint, `TEMPORAL_NAMESPACE` to its name, and `TEMPORAL_API_KEY` to an API key.
 The CLI's profile file and the other `TEMPORAL_*` variables below also work.
 
-The namespace and `NEXUS_TASK_QUEUE` have no defaults, so a missing setting can't silently send work
-to another deployment. Connectors can share a namespace: each serves its own task queue.
+The namespace and `NEXUS_TASK_QUEUE` have no defaults. Connectors can share a namespace: each
+serves its own task queue.
 
 ## Inbound consumers
 
@@ -272,7 +275,7 @@ tests your values. The tables are generated from `setup/settings.go` and `setup/
 | `KAFKA_TLS_SERVER_CA_CERT_PATH` |  | the system's | The path to the certificate (PEM) of the authority that signed the brokers' certificates, if it isn't a public one. Turns on TLS. |
 | `KAFKA_TLS_CLIENT_CERT_PATH` |  | none | For mTLS: the path to the client certificate (PEM) the program logs in with, with `KAFKA_TLS_CLIENT_KEY_PATH`. Turns on TLS. |
 | `KAFKA_TLS_CLIENT_KEY_PATH` |  | none | For mTLS: the path to the client certificate's private key (PEM), with `KAFKA_TLS_CLIENT_CERT_PATH`. |
-| `KAFKA_CLIENT_LOG_LEVEL` |  | warn | How much the Kafka client library (franz-go) logs, in the program's log; at `warn`, failed connections to brokers, failed logins and consumer group errors, which show why the program stopped making progress: `error`, `warn`, `info` or `debug`; `info` and `debug` log much more, for chasing a problem. |
+| `KAFKA_CLIENT_LOG_LEVEL` |  | warn | How much the Kafka client library (franz-go) logs, in the program's log; at `warn`, failed connections to brokers, failed logins and consumer group errors, which show why the program stopped making progress: `error`, `warn`, `info` or `debug`; `info` and `debug` log much more, for chasing a problem. `debug` lines show only with `LOG_LEVEL=debug`. |
 
 ### Inbound Connector
 
@@ -281,6 +284,13 @@ tests your values. The tables are generated from `setup/settings.go` and `setup/
 | `INBOUND_CONFIG` | unless INBOUND_CONFIG_FILE is set |  | The consumers, as JSON: a `defaults` section, then `consumers`, one per topic, each with its `topic` and `endpoint` and any setting that differs from `defaults`. Set this or `INBOUND_CONFIG_FILE`, not both. See [Inbound consumers](#inbound-consumers). |
 | `INBOUND_CONFIG_FILE` | unless INBOUND_CONFIG is set |  | The path to a file holding the consumers, as `INBOUND_CONFIG` would. Set this or `INBOUND_CONFIG`, not both. |
 | `INBOUND_STATUS_INTERVAL` |  | 5m | When nothing has been delivered for this long, such as `5m` or `1h`, the Inbound Connector logs a status line for each consumer saying which partitions it has and when it last delivered, and again each interval after, so a quiet topic can be told apart from a stalled Inbound Connector. `0` to turn it off. |
+
+### Logging
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LOG_LEVEL` |  | info | The least severe log lines to write: `debug`, `info`, `warn` or `error`. `debug` is for chasing a problem. |
+| `LOG_FORMAT` |  | text | `text` for `key=value` lines, or `json` for one JSON object per line, for a log collector. |
 
 ### Temporal
 
@@ -334,7 +344,7 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 | `KAFKA_TLS_SERVER_CA_CERT_PATH` |  | the system's | The path to the certificate (PEM) of the authority that signed the brokers' certificates, if it isn't a public one. Turns on TLS. |
 | `KAFKA_TLS_CLIENT_CERT_PATH` |  | none | For mTLS: the path to the client certificate (PEM) the program logs in with, with `KAFKA_TLS_CLIENT_KEY_PATH`. Turns on TLS. |
 | `KAFKA_TLS_CLIENT_KEY_PATH` |  | none | For mTLS: the path to the client certificate's private key (PEM), with `KAFKA_TLS_CLIENT_CERT_PATH`. |
-| `KAFKA_CLIENT_LOG_LEVEL` |  | warn | How much the Kafka client library (franz-go) logs, in the program's log; at `warn`, failed connections to brokers, failed logins and consumer group errors, which show why the program stopped making progress: `error`, `warn`, `info` or `debug`; `info` and `debug` log much more, for chasing a problem. |
+| `KAFKA_CLIENT_LOG_LEVEL` |  | warn | How much the Kafka client library (franz-go) logs, in the program's log; at `warn`, failed connections to brokers, failed logins and consumer group errors, which show why the program stopped making progress: `error`, `warn`, `info` or `debug`; `info` and `debug` log much more, for chasing a problem. `debug` lines show only with `LOG_LEVEL=debug`. |
 
 ### Outbound Connector
 
@@ -348,6 +358,13 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 |---|---|---|---|
 | `HTTPS_PROXY` |  | none | *Read by gRPC from the process's environment; also as `https_proxy` when unset or empty.* The proxy for the program's connection to Temporal, such as `http://proxy.example:8080`, or `http://user:password@proxy.example:8080` for a proxy that asks for a password. Kafka brokers are always reached directly, never through it. Connections to `localhost` and loopback addresses never use a proxy. |
 | `NO_PROXY` |  | none | *Read by gRPC from the process's environment; also as `no_proxy` when unset or empty.* Hosts the connection to Temporal reaches without `HTTPS_PROXY`: a comma-separated list of domains (each with its subdomains; with a leading `.`, subdomains only), IP addresses or CIDR ranges, each optionally with a port, or `*` for every host. Kafka doesn't use it. |
+
+### Logging
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LOG_LEVEL` |  | info | The least severe log lines to write: `debug`, `info`, `warn` or `error`. `debug` is for chasing a problem. |
+| `LOG_FORMAT` |  | text | `text` for `key=value` lines, or `json` for one JSON object per line, for a log collector. |
 
 ### Temporal
 

@@ -75,8 +75,8 @@ func TestSettings_JSON(t *testing.T) {
 	require.Equal(t, pageTitle, page.Title)
 	require.Len(t, page.Programs, 2)
 	wantTitles := [][]string{
-		{"Kafka", "Inbound Connector", "Temporal", "Network"},
-		{"Nexus service", "Kafka", "Outbound Connector", "Network", "Temporal"},
+		{"Kafka", "Inbound Connector", "Logging", "Temporal", "Network"},
+		{"Nexus service", "Kafka", "Outbound Connector", "Network", "Logging", "Temporal"},
 	}
 	for i, want := range []*settings.Program{setup.Inbound, nexushost.Program(outbound.Connector{})} {
 		p := page.Programs[i]

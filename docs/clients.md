@@ -57,6 +57,4 @@ what was wrong.
 
 ## When the contract changes
 
-Regenerate your client from the new `kafka.nexusrpc.yaml`. Older versions of the contract took more
-fields: `write` once took a `key` and `headers` and returned `partition` and `offset`, and `receive`
-once took the message's Kafka metadata. Code built against those must regenerate and update.
+Regenerate your client from the new `kafka.nexusrpc.yaml`.

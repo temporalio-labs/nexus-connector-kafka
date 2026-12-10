@@ -5,10 +5,10 @@
 //	s.Config(err)                     // every problem is collected, not just the first
 //	opts, c := s.Temporal()           // client options (with the payload codec) and the connection
 //	if err := s.Problems(); err != nil {
-//		log.Fatal(err)                // "The Outbound Connector can't start:" and every problem
+//		return err                    // "The Outbound Connector can't start:" and every problem
 //	}
 //	defer c.Close()
-//	log.Print(cfg.report(env, opts))  // the startup report
+//	fmt.Fprintln(os.Stderr, cfg.report(env, opts)) // the startup report
 //	err = s.Ready(ctx, connectToSystem) // waits for the payload codec, then the program's own system
 //
 // The payload codec (encryption) is handled here and in temporalclient: a program's own code never
@@ -29,6 +29,7 @@ import (
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	sdklog "go.temporal.io/sdk/log"
 )
 
 // ErrStopped is what Ready returns when its context ends, as when the program is interrupted, before
@@ -45,7 +46,8 @@ type Startup struct {
 	client   client.Client
 	// Dial connects to Temporal: client.Dial, unless a test replaces it.
 	Dial func(client.Options) (client.Client, error)
-	// Logger logs Ready's waits: slog.Default(), unless a test replaces it.
+	// Logger logs Ready's waits, and is the Temporal client's logger: slog.Default(), unless a
+	// test replaces it.
 	Logger *slog.Logger
 }
 
@@ -73,14 +75,15 @@ func (s *Startup) Config(err error) {
 
 // Temporal loads the Temporal client options from the environment (temporalclient.Options: the
 // TEMPORAL_* variables, the profile file, which must set the namespace, and the payload codec) and
-// connects, recording any problem, including a namespace Temporal says doesn't exist. The client is
-// nil if loading or dialing failed.
+// connects with Logger as the client's logger, recording any problem, including a namespace Temporal
+// says doesn't exist. The client is nil if loading or dialing failed.
 func (s *Startup) Temporal() (client.Options, client.Client) {
 	opts, err := temporalclient.Options(s.env)
 	if err != nil {
 		s.Add("Failed to load Temporal client configuration", err)
 		return client.Options{}, nil
 	}
+	opts.Logger = sdklog.NewStructuredLogger(s.Logger)
 	s.opts = opts
 	c, err := s.Dial(opts)
 	if err != nil {

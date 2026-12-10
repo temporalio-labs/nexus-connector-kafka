@@ -16,6 +16,7 @@ repo has a copy. Moving to the module is then only a change of import path.
 | `temporalclient` | The Temporal client options every program connects with: `TEMPORAL_*` variables and the profile file, a namespace required (no default), and the payload codec. The startup report's Temporal section. | Every program |
 | `codec` | Encryption: adds the user's payload codec (`TEMPORAL_CODEC_ENDPOINT`, or compiled in) to the client, encrypting payloads and errors, and checks it works at startup. | `temporalclient`, `startup` |
 | `startup` | How a program starts: collect every problem before exiting, connect to Temporal and check the namespace exists, then wait for the payload codec and the program's own system. | Every program's `main` |
+| `logging` | The log: `LOG_LEVEL` and `LOG_FORMAT` (`Section`, for a program's settings), `New` to build the logger, `Install` to make it the default, writing to stderr. | Every program's `main`, `nexushost` |
 | `report` | The startup report's format: settings in sections, defaults marked, durations as people write them, then what the program will do. | Every program |
 | `connector` | The contract between a connector and its host: `Connector` (its settings and how to build it) and `Instance` (register its Nexus service and activities, wait for its system, report, close). | Every connector, `nexushost` |
 | `nexushost` | Runs any `Connector` as a Nexus service, the Outbound Connector: owns `NEXUS_TASK_QUEUE`, the Temporal connection, startup, the report, the worker and shutdown. `Program(conn)` is every variable it reads, for the setup page and docs; `Main(conn)` is a connector's whole `main`. | Each repo's `cmd/outbound`, `configui` |
@@ -33,7 +34,8 @@ encryption, the report, waiting for the system, the worker) for the connector it
 ```go
 func main() {
 	if err := nexushost.Main(myconnector.Connector{}); err != nil {
-		log.Fatal(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 ```
@@ -41,15 +43,16 @@ func main() {
 An Inbound Connector isn't a worker, so it uses `startup` directly, and its `main` reads as its steps:
 
 ```go
+logging.Install(env) // its settings list logging.Section()
 s := startup.New("Inbound Connector", env)
 cfg, err := configFrom(env)
 s.Config(err)
 opts, c := s.Temporal()
 if err := s.Problems(); err != nil {
-	log.Fatal(err)
+	return err // main prints it to stderr and exits
 }
 defer c.Close()
-log.Print(cfg.report(env, opts))
+fmt.Fprintln(os.Stderr, cfg.report(env, opts))
 if err := s.Ready(ctx, connectToTheSystem); err != nil { ... }
 ```
 

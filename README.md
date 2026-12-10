@@ -17,27 +17,30 @@ The Kafka connector ships as two programs, which can run side by side on the sam
   topic it allows.
 
 ```
- Inbound Connector                           namespace: kafka-test
+ namespace: connectors                       namespace: kafka-test
 ┌──────────────────────────────┐  Nexus     ┌─────────────────────────────────┐
-│ consumer group member        │──────────▶ │ KafkaMessageReceiver.receive    │
-│  one operation per message   │  endpoint  │  (your service; one call per    │
-└──────────────────────────────┘            │   message, input: its value)    │
-                                            └─────────────────────────────────┘
+│ Inbound Connector:           │──────────▶ │ your receiver:                  │
+│  consumer group member,      │  endpoint  │  KafkaMessageReceiver.receive,  │
+│  one operation per message   │            │  input: the message's value     │
+└──────────────────────────────┘            └─────────────────────────────────┘
 
  namespace: kafka-test                       namespace: connectors
 ┌──────────────────────────────┐  Nexus     ┌─────────────────────────────────┐
-│ your workflow                │──────────▶ │ Outbound Connector:             │
+│ your workflow:               │──────────▶ │ Outbound Connector:             │
 │  write(topic, message)       │  endpoint  │  KafkaService.write →           │
 │                              │ ◀───────── │  writes to Kafka                │
 └──────────────────────────────┘            └─────────────────────────────────┘
 ```
 
+The namespaces are the demo's: each label names the namespace the box below it runs in.
+
 ## When to use it
 
 **Use the Inbound Connector** when workflows need every message from a Kafka topic. You could write
 your own consumer, but then you manage consumer group membership, offsets, commits and restarts. The
-Inbound Connector does all of that, sends messages it can't deliver to a dead-letter topic instead
-of stalling, and scales by running more copies, up to one per partition.
+Inbound Connector does all of that, sends a message no retry could deliver (not valid UTF-8, or too
+large) to a dead-letter topic, retries everything else until it is delivered ([how](docs/how-it-works.md#the-inbound-connector)),
+and scales by running more copies, up to one per partition.
 
 **Use the Outbound Connector** when workflows write to Kafka. For a single workflow, an activity
 that writes to Kafka is often enough. Behind a Nexus endpoint, the Outbound Connector adds what an
@@ -68,10 +71,10 @@ It is not a fit when:
 
 ## Documentation
 
+**Setup**
+
 There are a lot of options, because the connector is meant to be flexible enough for many Kafka
 setups. Most of them can stay at their defaults: you need a handful of settings to get started.
-
-**Setup**
 
 - [Setup](docs/setup.md): create the endpoints, set the environment variables and run each program.
 - There is a setup page that tests your configuration and makes sure everything is set up right:
@@ -92,6 +95,7 @@ setups. Most of them can stay at their defaults: you need a handful of settings 
 - [Typed clients](docs/clients.md): generating typed callers from the contract.
 - [Encryption](docs/encryption.md): encrypting every payload with your codec.
 - [Troubleshooting](docs/troubleshooting.md): common problems and how to fix them.
+- [How it works](docs/how-it-works.md): guarantees and limits, the design and the code.
 
 **Testing**
 
@@ -100,7 +104,6 @@ setups. Most of them can stay at their defaults: you need a handful of settings 
 
 **For maintainers**
 
-- [How it works](docs/how-it-works.md): the design and the code.
 - [Releasing](RELEASING.md): how to release a new version.
 
 AI agents: see [AGENTS.md](AGENTS.md).

@@ -1,35 +1,30 @@
 # How it works
 
-For maintainers. The Kafka connector ships as two programs: the Inbound Connector and the Outbound
-Connector. [AGENTS.md](../AGENTS.md) has a file-by-file walkthrough of the code.
+The Kafka connector ships as two programs: the Inbound Connector and the Outbound Connector (see
+[the diagram](../README.md#kafka-connector)). [AGENTS.md](../AGENTS.md) has a file-by-file
+walkthrough of the code.
 
-## Folders
+## Guarantees and limits
 
-| Folder | What is in it |
-|---|---|
-| `kafka/` | Kafka code both programs share: connecting, reading one message at a time, writing, dead letters. No Temporal code. |
-| `inbound/` | The Inbound Connector. |
-| `kafka/outbound/` | The Outbound Connector, as a `connector.Connector` that `nexushost` runs. `kafkacaller` is its calling plugin for Go workers. |
-| `outbound/` | The Outbound Connector's command: `main` only calls `nexushost.Main(outbound.Connector{})`. |
-| `setup/` | Every environment variable and consumer field each program reads, with its help, default and check. |
-| `configui/` | The setup page (`make configui`), and `gendocs`, which writes `docs/setup.md`'s tables (`make docs`). |
-| `generated/kafkaapi/` | Go types generated from the contract. |
-| `version/` | `Version`, the release version (see [Releasing](../RELEASING.md)). |
-| `test/` | A receiver, a caller, end-to-end test setup, and a local Kafka. |
-| `nexus-connector-shared/` | Code shared by every Go connector repo; see its [README](../nexus-connector-shared/README.md). |
+- **Auth**: the Kafka login lives only on the connector, in its environment; see
+  [Connecting to Kafka](setup.md#connecting-to-kafka).
+- **Encryption**: payloads to Temporal can be encrypted with your codec; Kafka messages aren't. See
+  [Encryption](encryption.md).
+- **Delivery**: at least once both ways: inbound, never two operations for one message; outbound, a
+  retried write can be written twice, with the same `dedupe-id`. See [The Inbound
+  Connector](#the-inbound-connector) and [The Outbound Connector](#the-outbound-connector).
+- **Ordering**: none; operations and writes can finish in any order. See
+  [The Inbound Connector](#the-inbound-connector).
+- **Size limits**: an inbound message's operation input up to 4 MiB once encoded, or the server's
+  limit if lower, else it is dead-lettered; a write up to the topic's `max.message.bytes`. See
+  [The Inbound Connector](#the-inbound-connector).
 
 ## The contract
 
-[`kafka.nexusrpc.yaml`](../kafka.nexusrpc.yaml) defines two Nexus services:
-
-- **`KafkaService`**, served by the Outbound Connector: `write`, whose input is `topic` and `value`
-  and whose output is empty.
-- **`KafkaMessageReceiver`**, which the Inbound Connector calls: `receive`, whose input is
-  `ReceiveInput`, `{value}`, the message's value as a string. Users implement it.
-
-To change it, edit the file, run `make generate`, and commit `generated/kafkaapi`. CI fails if the
-generated code is out of date. A change to the contract changes the wire format: callers and
-receivers must regenerate (see [Typed clients](clients.md)).
+[`kafka.nexusrpc.yaml`](../kafka.nexusrpc.yaml) defines `KafkaService.write`, which the Outbound
+Connector serves, and `KafkaMessageReceiver.receive`, which you implement for the Inbound Connector:
+see [Typed clients](clients.md#the-contract). A change to it changes the wire format, so callers and
+receivers must regenerate.
 
 ## The Inbound Connector
 
@@ -81,8 +76,7 @@ naming the allowed topics. Callers with different access get separate Outbound C
 **A synchronous Nexus operation.** There is no activity or workflow: one worker on
 `NEXUS_TASK_QUEUE` serves the Nexus service, and each attempt writes once within one Nexus request.
 The caller's Temporal server gives the request a deadline (10 seconds by default); the write stops
-waiting for Kafka 1 second before it, so it can reply with the reason. `nexushost` owns the task
-queue, the Temporal connection, startup and the worker.
+waiting for Kafka 1 second before it, so it can reply with the reason.
 
 **The message.** It has no key and one header, `dedupe-id: kafka-write-<Nexus request ID>`. The
 request ID is the same on every attempt, so consumers can drop duplicates. Writes go to the
@@ -91,9 +85,8 @@ topic's partitions in turn.
 **Retries are the caller's server's.** Within an attempt, the Kafka client retries Kafka's retryable
 errors for about a second, then returns Kafka's error. A write Kafka refuses for good (such as
 `MESSAGE_TOO_LARGE`) is a non-retryable `INTERNAL` handler error. Anything else is a retryable
-`UNAVAILABLE` one, which the caller's server retries until the caller's timeout. Every error's cause
-is an `ApplicationError` with a `WriteError` detail (the topic and Kafka's error code), and no Go
-error is carried as a cause.
+`UNAVAILABLE` one, which the caller's server retries until the caller's timeout. See
+[Errors](calling-nexus.md#errors).
 
 **At least once.** If Kafka takes a message but acknowledges it after the deadline, the caller's
 server retries and the message is written again, with the same `dedupe-id`.
@@ -106,9 +99,7 @@ while the topic is idle. Each `write` is one Nexus operation.
 
 ## Possible future changes
 
-- **Reading at a workflow's own pace.** The Outbound Connector once had a `read` operation. It was
-  removed because it couldn't guarantee a single consumer per group, or that a batch was ever
-  acknowledged. It could come back with a single owner per group, such as a workflow that serializes
-  the group's reads.
+- **Reading at a workflow's own pace**, with a single owner per consumer group, such as a workflow
+  that serializes the group's reads.
 - **Completion callbacks for the Inbound Connector.** Once the Go SDK supports them, the Inbound
   Connector could write replies to Kafka when an operation completes.

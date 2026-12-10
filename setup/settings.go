@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/connector"
+	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/logging"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
 )
 
@@ -26,6 +27,7 @@ var Inbound = &settings.Program{
 		{Title: "Inbound Connector", Variables: []*settings.Variable{
 			InboundConfig.Variable, InboundConfigFile.Variable, InboundStatusInterval.Variable,
 		}},
+		logging.Section(),
 		temporalSection,
 		networkSection,
 	},

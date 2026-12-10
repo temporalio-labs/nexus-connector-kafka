@@ -13,6 +13,8 @@ plugin](calling-with-plugin.md) saves naming the endpoint each time.
 | Input | `WriteInput`: `topic` (one in the Outbound Connector's `KAFKA_TOPICS`) and `value`, the message. In JSON, `value` is base64. |
 | Output | `WriteOutput`, empty. No error means the message was written. |
 
+`write` can't set a key or headers, or write a tombstone (null value).
+
 The contract is [`kafka.nexusrpc.yaml`](../kafka.nexusrpc.yaml). nexgen generates typed callers from
 it for Go (committed, in `generated/kafkaapi`), Java, Python and TypeScript: see
 [Typed clients](clients.md).

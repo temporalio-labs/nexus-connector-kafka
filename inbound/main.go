@@ -12,7 +12,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -21,6 +21,7 @@ import (
 	"syscall"
 
 	"github.com/temporalio/nexus-connector-kafka/kafka"
+	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/logging"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/nexussend"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/startup"
@@ -30,20 +31,22 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
-		log.Fatal(err)
+	env := settings.OS()
+	logging.Install(env)
+	if err := run(env); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	log.Print("Stopped")
+	slog.Info("Stopped")
 }
 
 // run streams until interrupted. It returns an error only for a problem found at startup. It
 // returns only after closing its connections, so leaving the groups hands this Inbound Connector's
 // partitions to the others at once.
-func run() error {
+func run(env settings.Env) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	env := settings.OS()
 	s := startup.New("Inbound Connector", env)
 	cfg, err := configFrom(env)
 	s.Config(err)
@@ -53,8 +56,9 @@ func run() error {
 	}
 	defer c.Close()
 
-	// Logged before waiting for Kafka, so it shows even if Kafka is slow to answer.
-	log.Print(cfg.report(env, opts))
+	// Written before waiting for Kafka, so it shows even if Kafka is slow to answer. Several lines for
+	// people to read, so written as is rather than as one log line.
+	fmt.Fprintln(os.Stderr, cfg.report(env, opts))
 	// Every consumer's topics, sources and dead-letter topics, before any consumer starts.
 	topics := setup.Topics(cfg.consumers)
 	if err := s.Ready(ctx, func(ctx context.Context) error { return kafka.ConnectAtStartup(ctx, cfg.kafka, topics) }); err != nil {
@@ -88,8 +92,8 @@ func run() error {
 			}
 			return err
 		}
-		log.Printf("Streaming topic %q as group %q to endpoint %q, operation %s/%s",
-			consumer.Topic, consumer.Group, consumer.Endpoint, consumer.Service, consumer.Operation)
+		slog.Info("Streaming topic", "topic", consumer.Topic, "group", consumer.Group, "endpoint", consumer.Endpoint,
+			"operation", consumer.Service+"/"+consumer.Operation)
 	}
 	runReaders(ctx, readers)
 	return nil

@@ -166,6 +166,13 @@ export KAFKA_TLS_CLIENT_KEY_PATH=test/kafka/certs/client-key.pem
 unset KAFKA_USERNAME KAFKA_PASSWORD
 ```
 
+## Against your own Kafka
+
+Run the demo without step 2, with your own `KAFKA_BROKERS` and credentials in place of
+`test/kafka/.env`'s, and your topics in `KAFKA_TOPICS` and the consumers file. In step 5, write with
+your own producer: the scripts use the Docker Kafka. See [Try TLS and mTLS](#try-tls-and-mtls) for
+the TLS variables and [Connecting to Kafka](setup.md#connecting-to-kafka) for what to set.
+
 ## Tear down
 
 Stop the programs with Ctrl-C, then:

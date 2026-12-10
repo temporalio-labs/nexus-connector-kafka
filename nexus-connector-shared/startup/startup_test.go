@@ -84,6 +84,19 @@ func TestTemporal_AppliesTheCodec(t *testing.T) {
 	require.NotNil(t, dialed.DataConverter, "it dials with the codec")
 }
 
+// The Temporal client logs through Logger, so the SDK's lines have the program's level and format.
+func TestTemporal_ClientLogsThroughLogger(t *testing.T) {
+	var buf bytes.Buffer
+	var dialed client.Options
+	s := New("Outbound Connector", env(t, nil))
+	s.Logger = slog.New(slog.NewJSONHandler(&buf, nil))
+	s.Dial = func(opts client.Options) (client.Client, error) { dialed = opts; return nil, errors.New("not dialing") }
+	s.Temporal()
+	require.NotNil(t, dialed.Logger, "it dials with a logger")
+	dialed.Logger.Info("from the SDK", "k", "v")
+	require.Contains(t, buf.String(), `"msg":"from the SDK","k":"v"`)
+}
+
 // Ready waits for the codec, then each wait in order, and stops on a wait's error.
 func TestReady_WaitsInOrder(t *testing.T) {
 	s := New("Outbound Connector", env(t, nil))

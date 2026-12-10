@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/temporalio/nexus-connector-kafka/kafka"
+	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/logging"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/report"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/temporalclient"
@@ -54,6 +55,7 @@ func (c config) report(env settings.Env, temporal client.Options) string {
 			{Name: "consumers", Value: c.source},
 			report.Env(env, "INBOUND_STATUS_INTERVAL", c.statusInterval),
 		}},
+		logging.ReportSection(env),
 		temporalclient.Section(env, temporal),
 	}
 	var behavior []string
