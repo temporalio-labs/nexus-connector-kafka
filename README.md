@@ -2,6 +2,14 @@
 
 # Kafka Connector
 
+> [!WARNING]
+> This project is experimental and may change without notice.
+>
+> - It may never become a long-term supported Temporal product. It may change drastically, or stop
+>   being maintained.
+> - There is no extra charge for the connector itself. On Temporal Cloud, the Actions it uses are
+>   billed at the standard rate.
+
 A Nexus connector lets a Temporal workflow work with a system outside Temporal without writing that
 integration itself. It runs as a Temporal worker and offers its operations through a
 [Nexus](https://docs.temporal.io/nexus) endpoint, so it is written once and called from any language
