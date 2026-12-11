@@ -1,4 +1,7 @@
-![Nexus Connectors](docs/images/NexusConnectors.webp)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/NexusConnectorsLogo2Dark.png">
+  <img alt="Nexus Connectors" src="docs/images/NexusConnectorsLogo2.png">
+</picture>
 
 # Kafka Connector
 
