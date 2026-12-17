@@ -43,8 +43,24 @@ func Options(env settings.Env) (client.Options, error) {
 }
 
 // Section is the Temporal section of a program's startup report: where opts, from Options(env),
-// connect, marking the default address, and what happens to payloads. It never shows a credential.
-func Section(env settings.Env, opts client.Options) report.Section {
+// connect, marking the default address, and what happens to payloads. If Options returned an
+// error, loadErr, it shows the namespace and address as the environment sets them, and marks the
+// section invalid. It never shows a credential.
+func Section(env settings.Env, opts client.Options, loadErr error) report.Section {
+	if loadErr != nil {
+		namespace, address := settings.Get(env, "TEMPORAL_NAMESPACE"), settings.Get(env, "TEMPORAL_ADDRESS")
+		if namespace == "" {
+			namespace = "not set"
+		}
+		if address == "" {
+			address = "not set"
+		}
+		return report.Section{Title: "Temporal (invalid: see below)", Settings: []report.Setting{
+			{Name: "namespace", Value: namespace},
+			{Name: "address", Value: address},
+			{Name: "payload codec", Value: codec.Describe(env)},
+		}}
+	}
 	namespace, address := opts.Namespace, opts.HostPort
 	if address == "" {
 		address = client.DefaultHostPort + " (default)"

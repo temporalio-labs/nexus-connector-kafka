@@ -65,11 +65,6 @@ func checkTemporal(ctx context.Context, p Program, env settings.Env) Check {
 	}
 	c.Passed = append(c.Passed, fmt.Sprintf("Namespace %q exists.", ns))
 
-	if p.CallsEndpoint != nil {
-		if name := p.CallsEndpoint(env); name != "" {
-			checkCalledEndpoint(ctx, cl, name, &c)
-		}
-	}
 	if p.TaskQueue == nil {
 		return c
 	}
@@ -98,8 +93,9 @@ func checkTemporal(ctx context.Context, p Program, env settings.Env) Check {
 	return c
 }
 
-// checkCalledEndpoint adds to c whether the Nexus endpoint name exists, and where it leads.
-func checkCalledEndpoint(ctx context.Context, cl client.Client, name string, c *Check) {
+// CheckEndpointExists adds to c whether the Nexus endpoint name, which a program calls, exists, and
+// where it leads: for a program's own Check, such as the Inbound Connector's receivers.
+func CheckEndpointExists(ctx context.Context, cl client.Client, name string, c *Check) {
 	resp, err := cl.OperatorService().ListNexusEndpoints(ctx, &operatorservice.ListNexusEndpointsRequest{PageSize: 1, Name: name})
 	switch {
 	case err != nil:

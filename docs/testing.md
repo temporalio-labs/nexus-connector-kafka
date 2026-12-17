@@ -76,7 +76,7 @@ go run ./test/inboundreceiver
 ```bash
 set -a; source test/kafka/.env; set +a
 export TEMPORAL_NAMESPACE=connectors
-go run ./inbound
+go run ./cmd/inbound
 ```
 
 It delivers the 13 seeded messages, one operation each. Terminal 2 logs each one:
@@ -110,7 +110,7 @@ temporal operator nexus endpoint create \
   --description-file ./endpoint-description.md
 set -a; source test/kafka/.env; set +a
 export TEMPORAL_NAMESPACE=connectors NEXUS_TASK_QUEUE=nexus-connector-kafka
-go run ./outbound
+go run ./cmd/outbound
 ```
 
 ### 7. Start the test caller's worker (terminal 5)

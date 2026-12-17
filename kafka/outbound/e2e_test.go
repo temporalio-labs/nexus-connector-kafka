@@ -87,14 +87,14 @@ func (h harness) serve(t *testing.T, endpoint, taskQueue string, cfg kafka.Confi
 }
 
 // runWorker runs a worker on taskQueue with c, serving an Outbound Connector for cfg that allows
-// topics, registered as nexushost registers it.
+// topics, registered as the Outbound Connector registers it.
 func runWorker(t *testing.T, c client.Client, taskQueue string, cfg kafka.Config, logger *slog.Logger, topics ...string) {
 	t.Helper()
-	inst, err := newInstance(cfg, topics, logger)
+	server, err := NewServer(cfg, topics, logger)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = inst.Close() })
+	t.Cleanup(server.Close)
 	w := worker.New(c, taskQueue, worker.Options{})
-	inst.Register(w)
+	w.RegisterNexusService(server.Service())
 	require.NoError(t, w.Start())
 	t.Cleanup(w.Stop)
 }

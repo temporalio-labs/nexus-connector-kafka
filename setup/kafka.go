@@ -11,6 +11,7 @@ import (
 
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
+	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/tlsfiles"
 )
 
 // This file lists the Kafka variables both programs read, as one section that Inbound and Outbound
@@ -25,8 +26,8 @@ var KafkaSection = &settings.Section{Title: "Kafka", Variables: []*settings.Vari
 	tlsClientKeySetting.Variable, clientLogLevelSetting.Variable,
 }}
 
-// KafkaRules check the Kafka variables against each other. Every program with KafkaSection lists
-// them in its Rules.
+// KafkaRules check the Kafka variables against each other. Both programs run them in their
+// VerifyConfigurationValues (the connector package), and LoadKafka runs them.
 var KafkaRules = []func(settings.Env) error{loginRule, mechanismRule, tlsRule}
 
 var clientLogLevelSetting = settings.Define(settings.Variable{
@@ -161,26 +162,26 @@ var tlsClientKeySetting = settings.Define(settings.Variable{
 }, settings.Text)
 
 // tlsFiles are the TLS files in vals, and whether TLS is on.
-func tlsFiles(vals *settings.Values) (kafka.TLSFiles, bool) {
-	f := kafka.TLSFiles{
+func tlsFiles(vals *settings.Values) (tlsfiles.Files, bool) {
+	f := tlsfiles.Files{
 		ServerCA:   tlsServerCASetting.From(vals),
 		ClientCert: tlsClientCertSetting.From(vals),
 		ClientKey:  tlsClientKeySetting.From(vals),
 	}
-	return f, tlsSetting.From(vals) || f != (kafka.TLSFiles{})
+	return f, tlsSetting.From(vals) || !f.IsZero()
 }
 
 // tlsRule checks the TLS variables together, and that their files load.
 func tlsRule(env settings.Env) error {
-	files := kafka.TLSFiles{
+	files := tlsfiles.Files{
 		ServerCA:   settings.Get(env, tlsServerCASetting.Name),
 		ClientCert: settings.Get(env, tlsClientCertSetting.Name),
 		ClientKey:  settings.Get(env, tlsClientKeySetting.Name),
 	}
 	tlsOn, tlsErr := tlsSetting.Get(env) // an invalid KAFKA_TLS is reported by its own check
-	on := tlsOn || files != (kafka.TLSFiles{})
+	on := tlsOn || !files.IsZero()
 	switch {
-	case files != (kafka.TLSFiles{}) && settings.Get(env, tlsSetting.Name) != "" && tlsErr == nil && !tlsOn:
+	case !files.IsZero() && settings.Get(env, tlsSetting.Name) != "" && tlsErr == nil && !tlsOn:
 		return errors.New("KAFKA_TLS is false but a KAFKA_TLS_*_PATH is set: unset KAFKA_TLS, or the paths")
 	case (files.ClientCert == "") != (files.ClientKey == ""):
 		return errors.New("set KAFKA_TLS_CLIENT_CERT_PATH and KAFKA_TLS_CLIENT_KEY_PATH together, for mTLS")
@@ -193,8 +194,8 @@ func tlsRule(env settings.Env) error {
 	return nil
 }
 
-// Kafka is the Kafka configuration in vals, which the Load of a program with KafkaSection and
-// KafkaRules made. It reads the TLS
+// Kafka is the Kafka configuration in vals, which the Load of a program with KafkaSection made,
+// once KafkaRules passed. It reads the TLS
 // files, so it fails if they changed since Load checked them.
 func Kafka(vals *settings.Values) (kafka.Config, error) {
 	cfg := kafka.Config{

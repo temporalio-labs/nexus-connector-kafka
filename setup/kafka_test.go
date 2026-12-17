@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"maps"
 	"testing"
@@ -9,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
-	"github.com/temporalio/nexus-connector-kafka/test/testcerts"
+	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/test/testcerts"
 )
 
 func TestLoadKafka(t *testing.T) {
@@ -98,14 +99,11 @@ func TestLoadKafka_TLS(t *testing.T) {
 	require.EqualError(t, err, `KAFKA_TLS must be true or false, not "maybe"`, "not also called false")
 }
 
-// An invalid variable doesn't hide the rules' problems: one run reports both.
+// An invalid variable doesn't hide the rules' problems: one check reports both.
 func TestLoad_FieldErrorsDontHideRules(t *testing.T) {
-	env := settings.Map{"KAFKA_BROKERS": "kafka://b:9092", "KAFKA_USERNAME": "u",
-		"INBOUND_CONFIG": `{"consumers": [{"topic": "t"}]}`}
-	_, err := Inbound.Load(env)
+	_, err := LoadKafka(settings.Map{"KAFKA_BROKERS": "kafka://b:9092", "KAFKA_USERNAME": "u"})
 	require.ErrorContains(t, err, `KAFKA_BROKERS entry "kafka://b:9092" has a scheme`)
 	require.ErrorContains(t, err, "KAFKA_USERNAME is set but KAFKA_PASSWORD isn't")
-	require.ErrorContains(t, err, "consumers[0] (t): set endpoint")
 }
 
 // A rule doesn't add a second, confusing error about a value that already failed its own check.
@@ -126,15 +124,17 @@ func TestLoad_RulesSkipInvalidValues(t *testing.T) {
 	}
 }
 
-// Both programs check the Kafka rules at startup, not only LoadKafka.
-func TestPrograms_HaveKafkaRules(t *testing.T) {
-	env := settings.Map{"KAFKA_BROKERS": "b:9092", "KAFKA_SASL_MECHANISM": "PLAIN", "KAFKA_TOPICS": "t",
-		"INBOUND_CONFIG": `{"consumers": [{"topic": "t", "endpoint": "e", "group": "g", "service": "S", "operation": "op", "deleteDeadLetters": true}]}`}
-	outbound := &settings.Program{Name: "Outbound Connector", Sections: Outbound.Sections, Rules: Outbound.Rules}
-	for _, p := range []*settings.Program{Inbound, outbound} {
-		_, err := p.Load(env)
-		require.ErrorContains(t, err, "KAFKA_SASL_MECHANISM is set but KAFKA_USERNAME isn't", p.Name)
+// The Inbound Connector's rules are the consumers' and the Kafka rules.
+func TestInboundRules(t *testing.T) {
+	env := settings.Map{"KAFKA_BROKERS": "b:9092", "KAFKA_SASL_MECHANISM": "PLAIN",
+		"INBOUND_CONFIG": `{"consumers": [{"topic": "t"}]}`}
+	var errs []error
+	for _, rule := range InboundRules {
+		errs = append(errs, rule(env))
 	}
+	err := errors.Join(errs...)
+	require.ErrorContains(t, err, "KAFKA_SASL_MECHANISM is set but KAFKA_USERNAME isn't")
+	require.ErrorContains(t, err, "consumers[0] (t): set endpoint")
 }
 
 // KAFKA_BROKERS is trimmed and each entry checked as host:port, every bad entry reported: an empty

@@ -53,8 +53,8 @@ func Run(title string, args []string, programs []Program) error {
 	return srv.ListenAndServe()
 }
 
-// Program is one of the repo's programs, as the page shows and tests it. Each repo's
-// configui/connector.go lists them.
+// Program is one of the repo's programs, as the page shows and tests it. setuppage.Programs
+// builds them from the connector's programs.
 type Program struct {
 	Settings *settings.Program
 	// ClientOptions loads the Temporal client options from env as the program does. nil if the
@@ -67,10 +67,6 @@ type Program struct {
 	// a missing endpoint.
 	EndpointName            string
 	EndpointDescriptionFile string
-	// CallsEndpoint is the name of the Nexus endpoint the program calls, given env, such as the
-	// Inbound Connector's; the Temporal check confirms it exists. nil, or "" from it, if the
-	// program calls none.
-	CallsEndpoint func(env settings.Env) string
 	// TestFields are extra inputs for the Test, such as a URL to try. Check gets their values.
 	TestFields []TestField
 	// Check is the program's own check after the settings and Temporal: whatever the program can

@@ -162,6 +162,15 @@ func DefineFamily[T any](f Family, parse func(env Env) (T, error)) TypedFamily[T
 	return TypedFamily[T]{&f}
 }
 
+// Check reports what is wrong with f's instances in env, or nil if nothing is.
+func (f *Family) Check(env Env) error {
+	if f.check == nil {
+		return nil
+	}
+	_, err := f.check(env)
+	return err
+}
+
 // Get reads and parses t's instances from env alone, without the rest of its program.
 func (t TypedFamily[T]) Get(env Env) (T, error) {
 	return typed[T](t.check(env))
