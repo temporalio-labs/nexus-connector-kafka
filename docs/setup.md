@@ -74,8 +74,8 @@ Then run:
 
 ```bash
 export TEMPORAL_NAMESPACE=connectors
-go run ./inbound
-# or build first: go build -o bin/ ./inbound && ./bin/inbound
+go run ./cmd/inbound
+# or build first: go build -o bin/ ./cmd/inbound && ./bin/inbound
 ```
 
 **To go faster**, run more Inbound Connectors with the same consumers, up to one per partition. They
@@ -98,8 +98,8 @@ The Outbound Connector serves `KafkaService.write`, which writes one message to 
 
 ```bash
 export TEMPORAL_NAMESPACE=connectors NEXUS_TASK_QUEUE=nexus-connector-kafka
-go run ./outbound
-# or build first: go build -o bin/ ./outbound && ./bin/outbound
+go run ./cmd/outbound
+# or build first: go build -o bin/ ./cmd/outbound && ./bin/outbound
 ```
 
 Everyone who can call the endpoint can write to every listed topic. For callers with different
@@ -144,7 +144,7 @@ Inbound Connector's namespace. The Outbound Connector needs no special server fe
 ## Test your settings
 
 ```bash
-make configui    # or: go run ./configui --addr localhost:8090
+make configui    # or: go run ./cmd/configui --addr localhost:8090
 ```
 
 Open <http://localhost:8090> and choose the Inbound Connector or the Outbound Connector. The page
@@ -154,7 +154,7 @@ and Kafka, and checks your endpoints and topics. For the consumers, **Insert exa
 starting point. The page ends with the `export` lines to set. It only answers on localhost, and never
 saves the secrets you type.
 
-To try it against the local Kafka, run `test/kafka/scripts/configui.sh` (requires Docker).
+To try it against the local Kafka, see [Testing: try the setup page](testing.md#try-the-setup-page).
 
 ## Connecting to Kafka
 
@@ -172,6 +172,9 @@ authority, set `KAFKA_TLS_SERVER_CA_CERT_PATH` to its certificate.
 | Nothing | Nothing. |
 | A username and password | `KAFKA_USERNAME`, `KAFKA_PASSWORD`, and `KAFKA_SASL_MECHANISM`: `SCRAM-SHA-256` (the default), `SCRAM-SHA-512` (AWS MSK, Strimzi), or `PLAIN` (Confluent Cloud API keys, Azure Event Hubs). Use `PLAIN` only with TLS. |
 | A client certificate (mTLS) | `KAFKA_TLS_CLIENT_CERT_PATH` and `KAFKA_TLS_CLIENT_KEY_PATH`, as PEM files. |
+
+Certificate files are read when the program starts: certificates replaced on disk take effect at
+the next restart.
 
 For example, Confluent Cloud:
 
@@ -249,7 +252,7 @@ The fields (generated from `setup/consumers.go` with `make docs`):
 | `group` | no: on each consumer | required | The consumer group the consumer joins, used as is. Inbound Connectors with the same group share the topic's partitions. Don't share it with any other consumer, or with an Inbound Connector in another environment; no two consumers may use the same group. |
 | `service` | yes | required | The Nexus service the receiver serves, such as `KafkaMessageReceiver`, the contract's name. Set it on the consumer or in `defaults`. |
 | `operation` | yes | required | The operation started for each message, such as `receive`, the contract's name. Its input is the message's value (see `byteValues`); its output is ignored. Set it on the consumer or in `defaults`. |
-| `startFrom` | yes | `oldest` | Where a partition starts when the consumer group has no committed offset for it, or its committed offset is no longer in the partition (retention removed it, or the topic was created again; a warning says so): `oldest`, every message still in the topic, or `newest`, only messages written from then on. `newest` is for the group's first start: once the group has a committed offset on any partition of the topic, a partition with none (one added since) starts at `oldest`, so nothing written to it is skipped. See [How it works](how-it-works.md#where-reading-starts). |
+| `startFrom` | yes | `oldest` | Where a partition starts when the consumer group has never committed an offset for it: `oldest`, every message still in the topic, or `newest`, only messages written from then on. A committed offset no longer in the partition (retention removed it, or the topic was created again) resumes at the oldest message left. See [How it works](how-it-works.md#where-reading-starts). |
 | `deadLetterTopic` | yes | none | An existing topic, not one any consumer streams, for messages that can't be delivered: one too large for an operation's input, or, unless `byteValues` is `true`, a value that isn't valid UTF-8. Set this or `deleteDeadLetters`, not both. On a consumer, either one replaces the other from `defaults`. |
 | `deleteDeadLetters` | yes | `false` | `true` to log and skip messages that can't be delivered (too large, or a value that isn't valid UTF-8), instead of writing them to `deadLetterTopic`. |
 | `byteValues` | yes | `false` | `true` to deliver each value as bytes, `{"valueBytes": ...}` (base64 in JSON), so any value can be delivered; a null (tombstone) or empty value arrives as `""`. `false` delivers it as text, `{"value": ...}`, and sends a value that isn't valid UTF-8 to the dead-letter topic. |
@@ -263,7 +266,7 @@ tests your values. The tables are generated from `setup/settings.go` and `setup/
 `make docs`: change a variable there, not here.
 
 <!-- settings:start -->
-**Inbound Connector** (`go run ./inbound`):
+**Inbound Connector** (`go run ./cmd/inbound`):
 
 ### Kafka
 
@@ -287,6 +290,13 @@ tests your values. The tables are generated from `setup/settings.go` and `setup/
 | `INBOUND_CONFIG_FILE` | unless INBOUND_CONFIG is set |  | The path to a file holding the consumers, as `INBOUND_CONFIG` would. Set this or `INBOUND_CONFIG`, not both. |
 | `INBOUND_STATUS_INTERVAL` |  | 5m | When nothing has been delivered for this long, such as `5m` or `1h`, the Inbound Connector logs a status line for each consumer saying which partitions it has and when it last delivered, and again each interval after, so a quiet topic can be told apart from a stalled Inbound Connector. `0` to turn it off. |
 
+### Network
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `HTTPS_PROXY` |  | none | *Read by gRPC from the process's environment; also as `https_proxy` when unset or empty.* The proxy for the program's connection to Temporal, such as `http://proxy.example:8080`, or `http://user:password@proxy.example:8080` for a proxy that asks for a password. Kafka brokers are always reached directly, never through it. Connections to `localhost` and loopback addresses never use a proxy. |
+| `NO_PROXY` |  | none | *Read by gRPC from the process's environment; also as `no_proxy` when unset or empty.* Hosts the connection to Temporal reaches without `HTTPS_PROXY`: a comma-separated list of domains (each with its subdomains; with a leading `.`, subdomains only), IP addresses or CIDR ranges, each optionally with a port, or `*` for every host. Kafka doesn't use it. |
+
 ### Logging
 
 | Variable | Required | Default | Meaning |
@@ -300,8 +310,8 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `TEMPORAL_ADDRESS` |  | localhost:7233 | The Temporal frontend's `host:port`; for Temporal Cloud, the namespace's gRPC endpoint. The Temporal SDK's `envconfig` reads this and every variable below as the `temporal` CLI does: each one that is set overrides the profile file's value. See [Connecting to Temporal Cloud](#connecting-to-temporal-cloud). |
-| `TEMPORAL_NAMESPACE` | unless the profile file sets it |  | The namespace the Inbound Connector runs in. It needs standalone Nexus operations enabled. There is no default: the Inbound Connector won't start unless this or the profile file sets it. |
+| `TEMPORAL_ADDRESS` |  | localhost:7233 | The Temporal frontend's `host:port`; for Temporal Cloud, the namespace's gRPC endpoint. The Temporal SDK's `envconfig` reads this and every variable below as the `temporal` CLI does: each one that is set overrides the profile file's value. |
+| `TEMPORAL_NAMESPACE` | unless the profile file sets it |  | The namespace the Inbound Connector starts its Nexus operations in. It needs standalone Nexus operations enabled. There is no default: the Inbound Connector won't start unless this or the profile file sets it. |
 | `TEMPORAL_API_KEY` (secret) |  | none | An API key, for a Temporal Cloud namespace that uses API key authentication. Turns on TLS unless `TEMPORAL_TLS` is `false`. |
 | `TEMPORAL_PROFILE` |  | default | The profile to read from the profile file. If it is set and the file has no such profile, the program can't connect; `default` may be missing. |
 | `TEMPORAL_CONFIG_FILE` |  | temporalio/temporal.toml in the user's config directory | The profile file, which `temporal config set` writes. A missing file is fine: only the variables apply. The user's config directory is `~/.config` on Linux (or `$XDG_CONFIG_HOME`) and `~/Library/Application Support` on macOS. |
@@ -319,14 +329,7 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 | `TEMPORAL_CODEC_AUTH` (secret) |  | none | The `Authorization` header value to send to `TEMPORAL_CODEC_ENDPOINT`, such as `Bearer <token>`. |
 | `TEMPORAL_GRPC_META_<NAME>` (secret) |  |  | The header's value. |
 
-### Network
-
-| Variable | Required | Default | Meaning |
-|---|---|---|---|
-| `HTTPS_PROXY` |  | none | *Read by gRPC from the process's environment; also as `https_proxy` when unset or empty.* The proxy for the program's connection to Temporal, such as `http://proxy.example:8080`, or `http://user:password@proxy.example:8080` for a proxy that asks for a password. Kafka brokers are always reached directly, never through it. Connections to `localhost` and loopback addresses never use a proxy. |
-| `NO_PROXY` |  | none | *Read by gRPC from the process's environment; also as `no_proxy` when unset or empty.* Hosts the connection to Temporal reaches without `HTTPS_PROXY`: a comma-separated list of domains (each with its subdomains; with a leading `.`, subdomains only), IP addresses or CIDR ranges, each optionally with a port, or `*` for every host. Kafka doesn't use it. |
-
-**Outbound Connector** (`go run ./outbound`):
+**Outbound Connector** (`go run ./cmd/outbound`):
 
 ### Nexus service
 
@@ -374,8 +377,8 @@ gRPC headers sent with every call to Temporal: `TEMPORAL_GRPC_META_<NAME>` sends
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `TEMPORAL_ADDRESS` |  | localhost:7233 | The Temporal frontend's `host:port`; for Temporal Cloud, the namespace's gRPC endpoint. The Temporal SDK's `envconfig` reads this and every variable below as the `temporal` CLI does: each one that is set overrides the profile file's value. See [Connecting to Temporal Cloud](#connecting-to-temporal-cloud). |
-| `TEMPORAL_NAMESPACE` | unless the profile file sets it |  | The namespace the Outbound Connector runs in. The Nexus endpoint must target it and `NEXUS_TASK_QUEUE`. There is no default: the Outbound Connector won't start unless this or the profile file sets it. |
+| `TEMPORAL_ADDRESS` |  | localhost:7233 | The Temporal frontend's `host:port`; for Temporal Cloud, the namespace's gRPC endpoint. The Temporal SDK's `envconfig` reads this and every variable below as the `temporal` CLI does: each one that is set overrides the profile file's value. |
+| `TEMPORAL_NAMESPACE` | unless the profile file sets it |  | The namespace the Outbound Connector runs in. Its Nexus endpoint must target it and `NEXUS_TASK_QUEUE`. There is no default: the Outbound Connector won't start unless this or the profile file sets it. |
 | `TEMPORAL_API_KEY` (secret) |  | none | An API key, for a Temporal Cloud namespace that uses API key authentication. Turns on TLS unless `TEMPORAL_TLS` is `false`. |
 | `TEMPORAL_PROFILE` |  | default | The profile to read from the profile file. If it is set and the file has no such profile, the program can't connect; `default` may be missing. |
 | `TEMPORAL_CONFIG_FILE` |  | temporalio/temporal.toml in the user's config directory | The profile file, which `temporal config set` writes. A missing file is fine: only the variables apply. The user's config directory is `~/.config` on Linux (or `$XDG_CONFIG_HOME`) and `~/Library/Application Support` on macOS. |

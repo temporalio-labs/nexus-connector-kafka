@@ -84,10 +84,3 @@ func TestSection_ChecksAsNewDoes(t *testing.T) {
 	require.Equal(t, slog.LevelDebug, Level.From(vals))
 	require.Equal(t, "json", Format.From(vals))
 }
-
-func TestReportSection(t *testing.T) {
-	s := ReportSection(settings.Map{FormatEnvVar: "json"})
-	require.Equal(t, "Logging", s.Title)
-	require.Equal(t, "info (default)", s.Settings[0].Value)
-	require.Equal(t, "json", s.Settings[1].Value)
-}

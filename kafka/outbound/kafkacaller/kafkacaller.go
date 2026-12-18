@@ -52,8 +52,8 @@ func Plugin(endpoint string) worker.Plugin {
 }
 
 // Write writes in's message to in.Topic through the Outbound Connector, on the endpoint the
-// worker's Plugin holds, and returns where Kafka wrote it. It is an error if the worker has no
-// Plugin.
+// worker's Plugin holds. Its output is empty: no error means the message was written. It is an
+// error if the worker has no Plugin.
 //
 // Set opts.ScheduleToCloseTimeout: the caller's Temporal server retries a failed write until it
 // passes, and nothing else stops the retries. The caller then gets a timeout error; the last

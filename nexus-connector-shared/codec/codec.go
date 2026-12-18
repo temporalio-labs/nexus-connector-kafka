@@ -41,11 +41,12 @@ const (
 )
 
 // PayloadCodecs are codecs compiled into this program. They are empty in the program as shipped;
-// to add one, build the program with a file of your own in package codec:
+// to add one, build the programs with a file of your own in the connector package, which both
+// programs and the setup page import (never in this package, which is replaced on every update):
 //
-//	package codec
+//	package connector
 //
-//	func init() { PayloadCodecs = append(PayloadCodecs, mycodec.New()) }
+//	func init() { codec.PayloadCodecs = append(codec.PayloadCodecs, mycodec.New()) }
 //
 // On the way to Temporal, a remote codec (if set) runs first, then these, last to first; on the
 // way back, the reverse.

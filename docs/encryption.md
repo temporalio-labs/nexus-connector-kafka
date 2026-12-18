@@ -48,17 +48,22 @@ Each payload is an HTTP round trip, so run the codec server close to the program
 This means building your own copy of the connector from source, and adding the file again when
 you upgrade. Prefer a codec server unless your codec exists only as Go code.
 
-Add a file to the `codec` package, such as `nexus-connector-shared/codec/mycodec.go`:
+Add one file to the `connector` folder, such as `connector/payloadcodec.go`. Both programs and the
+setup page are built from that folder, so all three use the codec. Never add it to
+`nexus-connector-shared/`, which is replaced on every update:
 
 ```go
-package codec
+package connector
 
-import "example.com/yourcompany/temporalcodec"
+import (
+	"example.com/yourcompany/temporalcodec"
+	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/codec"
+)
 
-func init() { PayloadCodecs = append(PayloadCodecs, temporalcodec.New()) }
+func init() { codec.PayloadCodecs = append(codec.PayloadCodecs, temporalcodec.New()) }
 ```
 
-then build as usual (`go build -o bin/ ./inbound ./outbound`). You can combine both: the codec
+then build as usual (`go build -o bin/ ./cmd/...`). The startup log says `1 codec(s) compiled in`. You can combine both: the codec
 server's encoding runs first, then the compiled-in codecs.
 
 ## Errors are encrypted too

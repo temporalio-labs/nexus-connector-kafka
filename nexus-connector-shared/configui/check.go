@@ -104,6 +104,12 @@ func validName(name string) bool {
 	return strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == ""
 }
 
+// Test runs the page's Test for p with env, exactly as the Test button does, without redacting
+// secrets: the built-in connector tests use it.
+func Test(ctx context.Context, p Program, env settings.Env, fields map[string]string) TestResponse {
+	return run(ctx, p, env, fields)
+}
+
 // run tests env for p: the settings, exactly as the program checks them at startup, then Temporal,
 // then the program's own check.
 func run(ctx context.Context, p Program, env settings.Env, fields map[string]string) TestResponse {

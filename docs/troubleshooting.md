@@ -106,7 +106,7 @@ for permissions), the consumer waits: fix the dead-letter topic and restart, or 
 
 ## The Inbound Connector falls behind
 
-Each consumer reads one message at a time, roughly one operation per round trip to Temporal. Run
+Each consumer starts one operation at a time, roughly one per round trip to Temporal. Run
 more Inbound Connectors with the same consumers, up to one per partition.
 
 ## Another consumer misses messages, or old messages are read again
@@ -115,6 +115,8 @@ more Inbound Connectors with the same consumers, up to one per partition.
   the messages between them. Give anything else its own group.
 - **Kafka forgets an idle group's offsets** after `offsets.retention.minutes` (7 days by default). A
   group whose Inbound Connectors all stop for longer starts again where `startFrom` says.
+- **After a crash or a rebalance**, messages from the last few seconds are read again: commits go
+  to Kafka every few seconds. They start no new operations.
 
 ## Shutdown is slow
 

@@ -257,10 +257,6 @@ func TestLoadConsumers(t *testing.T) {
 
 	_, _, err = LoadConsumers(settings.Map{"INBOUND_CONFIG_FILE": filepath.Join(t.TempDir(), "missing.json")})
 	require.ErrorContains(t, err, "INBOUND_CONFIG_FILE: read the consumers:")
-
-	// The program's Load runs the same checks, so the setup page's Test shows consumer errors.
-	_, err = Inbound.Load(settings.Map{"KAFKA_BROKERS": "b:9092", "INBOUND_CONFIG": `{"consumers": [{"topic": "t"}]}`})
-	require.ErrorContains(t, err, "consumers[0] (t): set endpoint")
 }
 
 // Group, service and operation have no default: they say where messages go and who shares the

@@ -3,12 +3,13 @@
 //	s := startup.New("Outbound Connector", env)
 //	cfg, err := configFrom(env)
 //	s.Config(err)                     // every problem is collected, not just the first
-//	opts, c := s.Temporal()           // client options (with the payload codec) and the connection
+//	opts, err := s.TemporalOptions()  // client options (with the payload codec), no connection yet
+//	fmt.Fprintln(os.Stderr, cfg.report(env, opts, err)) // the startup report, even if it can't start
+//	c := s.Connect(ctx)               // the connection, and the namespace checked
 //	if err := s.Problems(); err != nil {
 //		return err                    // "The Outbound Connector can't start:" and every problem
 //	}
 //	defer c.Close()
-//	fmt.Fprintln(os.Stderr, cfg.report(env, opts)) // the startup report
 //	err = s.Ready(ctx, connectToSystem) // waits for the payload codec, then the program's own system
 //
 // The payload codec (encryption) is handled here and in temporalclient: a program's own code never
@@ -43,6 +44,7 @@ type Startup struct {
 	env      settings.Env
 	problems []string
 	opts     client.Options
+	loaded   bool // TemporalOptions loaded opts
 	client   client.Client
 	// Dial connects to Temporal: client.Dial, unless a test replaces it.
 	Dial func(client.Options) (client.Client, error)
@@ -73,27 +75,49 @@ func (s *Startup) Config(err error) {
 	s.Add("Invalid "+s.program+" configuration", err)
 }
 
-// Temporal loads the Temporal client options from the environment (temporalclient.Options: the
-// TEMPORAL_* variables, the profile file, which must set the namespace, and the payload codec) and
-// connects with Logger as the client's logger, recording any problem, including a namespace Temporal
-// says doesn't exist. The client is nil if loading or dialing failed.
-func (s *Startup) Temporal() (client.Options, client.Client) {
+// TemporalOptions loads the Temporal client options from the environment (temporalclient.Options:
+// the TEMPORAL_* variables, the profile file, which must set the namespace, and the payload codec),
+// with Logger as the client's logger, recording any problem. It opens no connection, so the startup
+// log can be written before Connect waits on Temporal.
+func (s *Startup) TemporalOptions() (client.Options, error) {
 	opts, err := temporalclient.Options(s.env)
 	if err != nil {
 		s.Add("Failed to load Temporal client configuration", err)
-		return client.Options{}, nil
+		return client.Options{}, err
 	}
 	opts.Logger = sdklog.NewStructuredLogger(s.Logger)
-	s.opts = opts
-	c, err := s.Dial(opts)
+	s.opts, s.loaded = opts, true
+	return opts, nil
+}
+
+// Connect connects to Temporal with the options TemporalOptions loaded, recording any problem,
+// including a namespace Temporal says doesn't exist. It returns nil if the options didn't load or
+// connecting failed. If ctx ends, it stops checking the namespace.
+func (s *Startup) Connect(ctx context.Context) client.Client {
+	if !s.loaded {
+		return nil
+	}
+	c, err := s.Dial(s.opts)
 	if err != nil {
 		s.Add("Failed to connect to Temporal", err)
-		return opts, nil
+		return nil
 	}
 	s.client = c
-	s.Add("Failed to connect to Temporal", namespaceExists(c, opts.Namespace))
-	return opts, c
+	s.Add("Failed to connect to Temporal", namespaceExists(ctx, c, s.opts.Namespace))
+	return c
 }
+
+// Temporal is TemporalOptions, then Connect. The client is nil if loading or dialing failed.
+func (s *Startup) Temporal(ctx context.Context) (client.Options, client.Client) {
+	opts, err := s.TemporalOptions()
+	if err != nil {
+		return opts, nil
+	}
+	return opts, s.Connect(ctx)
+}
+
+// HasProblems reports whether any problem has been recorded so far.
+func (s *Startup) HasProblems() bool { return len(s.problems) > 0 }
 
 // namespaceTimeout bounds asking Temporal whether the namespace exists.
 const namespaceTimeout = 10 * time.Second
@@ -102,8 +126,8 @@ const namespaceTimeout = 10 * time.Second
 // it, so a misspelled namespace would otherwise pass startup and then fail every call. Any other
 // answer, such as an API key not allowed to describe the namespace, isn't a problem here: the
 // program's own calls will say what is wrong.
-func namespaceExists(c client.Client, namespace string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), namespaceTimeout)
+func namespaceExists(ctx context.Context, c client.Client, namespace string) error {
+	ctx, cancel := context.WithTimeout(ctx, namespaceTimeout)
 	defer cancel()
 	_, err := c.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: namespace})
 	var nsNotFound *serviceerror.NamespaceNotFound

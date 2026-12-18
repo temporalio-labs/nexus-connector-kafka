@@ -95,7 +95,8 @@ setups. Most of them can stay at their defaults: you need a handful of settings 
 
 - [Setup](docs/setup.md): create the endpoints, set the environment variables and run each program.
 - There is a setup page that tests your configuration and makes sure everything is set up right:
-  run `make configui` and open <http://localhost:8090>.
+  run `make configui` and open <http://localhost:8090>. To try it out against a local Kafka, see
+  [Testing: try the setup page](docs/testing.md#try-the-setup-page).
 - At startup, each program checks all its settings, and won't start if anything is wrong; it tells
   you what to fix.
 

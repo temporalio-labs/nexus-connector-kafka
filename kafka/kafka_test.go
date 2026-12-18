@@ -68,33 +68,6 @@ func writeAt(cfg Config, partition int32, at time.Time, values ...string) error 
 	return cl.ProduceSync(context.Background(), recs...).FirstErr()
 }
 
-func TestStartOffset(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		committed int64
-		known     bool
-		startFrom StartFrom
-		want      int64
-	}{
-		{"committed, in the log", 5, true, StartFromOldest, 5},
-		{"committed, in the log, newest", 5, true, StartFromNewest, 5},
-		{"committed at the end", 10, true, StartFromOldest, 10},
-		{"none, oldest", 0, false, StartFromOldest, 2},
-		{"none, newest", 0, false, StartFromNewest, 10},
-		{"removed by retention", 1, true, StartFromOldest, 2},
-		{"past the end", 11, true, StartFromOldest, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, startOffset(tc.committed, tc.known, 2, 10, tc.startFrom, false))
-		})
-	}
-	// Once the group has commits on the topic, a partition with none was added since: it starts at
-	// oldest even with newest. One whose commit is gone still starts where startFrom says.
-	require.Equal(t, int64(2), startOffset(0, false, 2, 10, StartFromNewest, true))
-	require.Equal(t, int64(10), startOffset(1, true, 2, 10, StartFromNewest, true))
-	require.Equal(t, int64(5), startOffset(5, true, 2, 10, StartFromNewest, true))
-}
-
 func newMember(t *testing.T, cfg Config, group string) *GroupMember {
 	t.Helper()
 	return newMemberFrom(t, cfg, group, StartFromOldest)
@@ -115,7 +88,6 @@ func next(t *testing.T, m *GroupMember) Message {
 	defer cancel()
 	msg, err := m.Next(ctx)
 	require.NoError(t, err)
-	require.False(t, msg.Empty(), "no rebalance is waiting")
 	return msg
 }
 
@@ -125,12 +97,11 @@ func join(t *testing.T, m *GroupMember) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	msg, err := m.Next(ctx)
+	_, err := m.Next(ctx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.True(t, msg.Empty())
 }
 
-// keepReading reads and commits m's messages in the background until the test ends, so m takes
+// keepReading reads m's messages and marks them done in the background until the test ends, so m takes
 // part in the group's rebalances.
 func keepReading(t *testing.T, m *GroupMember) {
 	t.Helper()
@@ -144,7 +115,7 @@ func keepReading(t *testing.T, m *GroupMember) {
 			if err != nil {
 				return
 			}
-			_ = m.Commit(ctx, msg)
+			m.Done(msg)
 		}
 	}()
 }
@@ -160,8 +131,8 @@ func TestGroupMember_WaitsForAMessage(t *testing.T) {
 	require.EqualValues(t, 1, msg.Record.Partition)
 }
 
-// Next returns one message at a time, in offset order.
-func TestGroupMember_OneMessageAtATimeInOffsetOrder(t *testing.T) {
+// Next returns a partition's messages in offset order.
+func TestGroupMember_InOffsetOrder(t *testing.T) {
 	cfg := newCluster(t)
 	produce(t, cfg, 0, "m0", "m1", "m2", "m3")
 	m := newMember(t, cfg, "g")
@@ -172,11 +143,12 @@ func TestGroupMember_OneMessageAtATimeInOffsetOrder(t *testing.T) {
 		require.Equal(t, testTopic, msg.Record.Topic)
 		require.EqualValues(t, 0, msg.Record.Partition)
 		require.EqualValues(t, i, msg.Record.Offset)
-		require.NoError(t, m.Commit(context.Background(), msg))
+		m.Done(msg)
 	}
 }
 
-// Committed messages aren't read again by the group; an uncommitted one is, by the next member.
+// Messages marked done are committed when the member closes, so the group doesn't read them again;
+// one not marked is read again, by the next member.
 func TestGroupMember_CommitIsWhereTheGroupResumes(t *testing.T) {
 	cfg := newCluster(t)
 	produce(t, cfg, 0, "m0", "m1", "m2", "m3")
@@ -185,16 +157,16 @@ func TestGroupMember_CommitIsWhereTheGroupResumes(t *testing.T) {
 	for _, want := range []string{"m0", "m1"} {
 		msg := next(t, first)
 		require.Equal(t, want, string(msg.Record.Value))
-		require.NoError(t, first.Commit(context.Background(), msg))
+		first.Done(msg)
 	}
 	msg := next(t, first)
 	require.Equal(t, "m2", string(msg.Record.Value))
-	first.Close() // without committing m2
+	first.Close() // m2 isn't marked done
 
 	second := newMember(t, cfg, "g")
 	msg = next(t, second)
 	require.Equal(t, "m2", string(msg.Record.Value))
-	require.NoError(t, second.Commit(context.Background(), msg))
+	second.Done(msg)
 	require.Equal(t, "m3", string(next(t, second).Record.Value))
 }
 
@@ -206,68 +178,6 @@ func TestGroupMember_StartFromNewest(t *testing.T) {
 	join(t, m)
 	produce(t, cfg, 0, "new")
 	require.Equal(t, "new", string(next(t, m).Record.Value))
-}
-
-// A message released before the group ever committed survives a handoff, even starting from
-// newest: the member commits the start it chose before consuming, so the next member starts there
-// too rather than at the end, past the released message.
-func TestGroupMember_ReleasedFirstMessageSurvivesAHandoff(t *testing.T) {
-	cfg := newCluster(t)
-	first, err := NewGroupMember(cfg, testTopic, "g", StartFromNewest)
-	require.NoError(t, err)
-	join(t, first) // joins at the end
-
-	produce(t, cfg, 0, "must-survive")
-	msg := next(t, first)
-	require.Equal(t, "must-survive", string(msg.Record.Value))
-	first.Release(msg)
-	first.Close()
-
-	again := next(t, newMember(t, cfg, "g"))
-	require.Equal(t, "must-survive", string(again.Record.Value))
-	require.Equal(t, msg.Record.Offset, again.Record.Offset)
-}
-
-// A released message is read again: its partition is rewound to it.
-func TestGroupMember_ReleaseReadsTheMessageAgain(t *testing.T) {
-	cfg := newCluster(t)
-	produce(t, cfg, 0, "m0", "m1")
-	m := newMember(t, cfg, "g")
-
-	msg := next(t, m)
-	require.Equal(t, "m0", string(msg.Record.Value))
-	m.Release(msg)
-	again := next(t, m)
-	require.Equal(t, msg.Record, again.Record)
-	require.NoError(t, m.Commit(context.Background(), again))
-	require.Equal(t, "m1", string(next(t, m).Record.Value))
-}
-
-// When another member joins while a message is out, RebalanceWanted says so; and a Next waiting
-// for a message returns an empty Message at once.
-func TestGroupMember_RebalanceWanted(t *testing.T) {
-	cfg := newCluster(t)
-	produce(t, cfg, 0, "m0")
-	first := newMember(t, cfg, "g")
-	msg := next(t, first)
-
-	keepReading(t, newMember(t, cfg, "g")) // polling is what joins the group
-	select {
-	case <-first.RebalanceWanted():
-	case <-time.After(30 * time.Second):
-		t.Fatal("no rebalance wanted")
-	}
-	require.NoError(t, first.Commit(context.Background(), msg))
-
-	start := time.Now()
-	keepReading(t, newMember(t, cfg, "g"))
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	empty, err := first.Next(ctx)
-	require.NoError(t, err)
-	require.True(t, empty.Empty(), "no message is left to read")
-	require.Less(t, time.Since(start), time.Minute, "returned when the rebalance was wanted")
-	require.NoError(t, first.Commit(context.Background(), empty))
 }
 
 // A tombstone (a null value) and an empty value stay apart, through a read and into a dead letter.
@@ -283,7 +193,7 @@ func TestTombstone(t *testing.T) {
 
 	m := newMember(t, cfg, "g")
 	first := next(t, m)
-	require.NoError(t, m.Commit(context.Background(), first))
+	m.Done(first)
 	tombstone, empty := first.Record, next(t, m).Record
 	require.True(t, tombstone.Tombstone)
 	require.False(t, empty.Tombstone)
@@ -458,35 +368,84 @@ func TestWaitForTopics_EmptyRefused(t *testing.T) {
 	require.EqualError(t, err, "a topic to wait for is empty")
 }
 
-// With newest, a partition added to the topic while the group runs starts at its oldest message,
-// not its end: newest is for the group's first start only, so the messages written to the new
-// partition before the group noticed it aren't skipped.
-func TestGroupMember_NewestReadsAPartitionAddedWhileRunning(t *testing.T) {
+// A group whose committed offset retention has since removed resumes at the oldest message left,
+// even with newest: newest is only for a group's first start, so messages written since the
+// commit and still in the log are read, not skipped.
+func TestGroupMember_CommitBehindRetentionResumesAtOldest(t *testing.T) {
+	for _, startFrom := range []StartFrom{StartFromOldest, StartFromNewest} {
+		t.Run(string(startFrom), func(t *testing.T) {
+			cfg := newCluster(t)
+			produce(t, cfg, 0, "m0", "m1", "m2", "m3")
+			first := newMemberFrom(t, cfg, "g", StartFromOldest)
+			msg := next(t, first)
+			require.Equal(t, "m0", string(msg.Record.Value))
+			first.Done(msg)
+			first.Close() // commits: the group resumes at offset 1
+
+			deleteRecordsBefore(t, cfg, 0, 3) // retention removes m0 to m2
+
+			again := next(t, newMemberFrom(t, cfg, "g", startFrom))
+			require.Equal(t, "m3", string(again.Record.Value))
+			require.EqualValues(t, 3, again.Record.Offset)
+		})
+	}
+}
+
+// deleteRecordsBefore removes partition's records before offset, as retention does.
+func deleteRecordsBefore(t *testing.T, cfg Config, partition int32, offset int64) {
+	t.Helper()
+	cl, err := kgo.NewClient(cfg.clientOpts()...)
+	require.NoError(t, err)
+	defer cl.Close()
+	offsets := kadm.Offsets{}
+	offsets.Add(kadm.Offset{Topic: testTopic, Partition: partition, At: offset})
+	resp, err := kadm.NewClient(cl).DeleteRecords(context.Background(), offsets)
+	require.NoError(t, err)
+	require.NoError(t, resp.Error())
+}
+
+// A committed offset past the end of the partition, as when the topic was deleted and created
+// again, resumes at the oldest message, even with newest.
+func TestGroupMember_CommitPastTheEndResumesAtOldest(t *testing.T) {
 	cfg := newCluster(t)
-	produce(t, cfg, 0, "before the first start")
-	m := newMemberFrom(t, cfg, "g", StartFromNewest)
-	join(t, m)
+	produce(t, cfg, 0, "a", "b")
+	cl, err := kgo.NewClient(cfg.clientOpts()...)
+	require.NoError(t, err)
+	var offsets kadm.Offsets
+	offsets.AddOffset(testTopic, 0, 100, -1)
+	resp, err := kadm.NewClient(cl).CommitOffsets(context.Background(), "g", offsets)
+	cl.Close()
+	require.NoError(t, err)
+	require.NoError(t, resp.Error())
+
+	msg := next(t, newMemberFrom(t, cfg, "g", StartFromNewest))
+	require.Equal(t, "a", string(msg.Record.Value))
+}
+
+// The topic's identity is asked for once per assignment of partitions, not for every message: a
+// topic deleted and created again gets its new identity once its partitions are assigned again.
+func TestGroupMember_IdentityIsKeptUntilTheNextAssignment(t *testing.T) {
+	cfg := newCluster(t)
+	m := newMember(t, cfg, "g")
+	first, err := m.Identity(context.Background())
+	require.NoError(t, err)
+	require.NotEmpty(t, first.TopicID)
 
 	cl, err := kgo.NewClient(cfg.clientOpts()...)
 	require.NoError(t, err)
-	resp, err := kadm.NewClient(cl).CreatePartitions(context.Background(), 1, testTopic)
-	cl.Close()
+	defer cl.Close()
+	admin := kadm.NewClient(cl)
+	_, err = admin.DeleteTopic(context.Background(), testTopic)
 	require.NoError(t, err)
-	require.NoError(t, resp[testTopic].Err)
-	produce(t, cfg, 3, "early")
-	m.client.ForceMetadataRefresh()
+	_, err = admin.CreateTopic(context.Background(), 3, 1, nil, testTopic)
+	require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	for {
-		msg, err := m.Next(ctx)
-		require.NoError(t, err, "the new partition's message never came")
-		if msg.Empty() {
-			require.NoError(t, m.Commit(ctx, msg)) // let the rebalance go ahead
-			continue
-		}
-		require.Equal(t, "early", string(msg.Record.Value))
-		require.EqualValues(t, 3, msg.Record.Partition)
-		return
-	}
+	kept, err := m.Identity(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, first, kept, "kept: not asked for again")
+
+	m.assign(map[string][]int32{testTopic: {0}})
+	again, err := m.Identity(context.Background())
+	require.NoError(t, err)
+	require.NotEqual(t, first.TopicID, again.TopicID, "asked for again after the assignment")
 }

@@ -2,13 +2,12 @@ package kafka
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/temporalio/nexus-connector-kafka/test/testcerts"
+	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/test/testcerts"
+	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/tlsfiles"
 	"github.com/twmb/franz-go/pkg/kfake"
 )
 
@@ -58,12 +57,12 @@ func TestTLS(t *testing.T) {
 	t.Cleanup(c.Close)
 	cfg := Config{Brokers: c.ListenAddrs()}
 
-	tlsCfg, err := TLSFiles{ServerCA: certs.CA}.Load()
+	tlsCfg, err := tlsfiles.Files{ServerCA: certs.CA}.Load()
 	require.NoError(t, err)
 	cfg.TLS = tlsCfg
 	require.NoError(t, identifyWithin(cfg))
 
-	system, err := TLSFiles{}.Load()
+	system, err := tlsfiles.Files{}.Load()
 	require.NoError(t, err)
 	cfg.TLS = system
 	require.ErrorContains(t, identifyWithin(cfg), "certificate", "the system's CAs don't trust the test CA")
@@ -80,18 +79,18 @@ func TestMTLS(t *testing.T) {
 	t.Cleanup(c.Close)
 	cfg := Config{Brokers: c.ListenAddrs()}
 
-	withCert, err := TLSFiles{ServerCA: certs.CA, ClientCert: certs.ClientCert, ClientKey: certs.ClientKey}.Load()
+	withCert, err := tlsfiles.Files{ServerCA: certs.CA, ClientCert: certs.ClientCert, ClientKey: certs.ClientKey}.Load()
 	require.NoError(t, err)
 	cfg.TLS = withCert
 	require.NoError(t, identifyWithin(cfg))
 
-	noCert, err := TLSFiles{ServerCA: certs.CA}.Load()
+	noCert, err := tlsfiles.Files{ServerCA: certs.CA}.Load()
 	require.NoError(t, err)
 	cfg.TLS = noCert
 	require.Error(t, identifyWithin(cfg))
 
 	other := testcerts.New(t)
-	otherCA, err := TLSFiles{ServerCA: certs.CA, ClientCert: other.ClientCert, ClientKey: other.ClientKey}.Load()
+	otherCA, err := tlsfiles.Files{ServerCA: certs.CA, ClientCert: other.ClientCert, ClientKey: other.ClientKey}.Load()
 	require.NoError(t, err)
 	cfg.TLS = otherCA
 	require.Error(t, identifyWithin(cfg), "a client certificate from another CA")
@@ -104,30 +103,8 @@ func TestTLSWithLogin(t *testing.T) {
 		kfake.EnableSASL(), kfake.Superuser(string(Plain), "connector", "secret"))
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
-	tlsCfg, err := TLSFiles{ServerCA: certs.CA}.Load()
+	tlsCfg, err := tlsfiles.Files{ServerCA: certs.CA}.Load()
 	require.NoError(t, err)
 	cfg := Config{Brokers: c.ListenAddrs(), Username: "connector", Password: "secret", Mechanism: Plain, TLS: tlsCfg}
 	require.NoError(t, identifyWithin(cfg))
-}
-
-func TestTLSFiles_Load(t *testing.T) {
-	certs := testcerts.New(t)
-	cfg, err := TLSFiles{}.Load()
-	require.NoError(t, err)
-	require.Nil(t, cfg.RootCAs, "the system's CAs")
-	require.Empty(t, cfg.Certificates)
-
-	_, err = TLSFiles{ClientCert: certs.ClientCert}.Load()
-	require.EqualError(t, err, "a client certificate needs its private key too")
-	_, err = TLSFiles{ClientKey: certs.ClientKey}.Load()
-	require.EqualError(t, err, "a client private key needs its certificate too")
-
-	notPEM := filepath.Join(t.TempDir(), "ca.pem")
-	require.NoError(t, os.WriteFile(notPEM, []byte("not a certificate"), 0o600))
-	_, err = TLSFiles{ServerCA: notPEM, ClientCert: certs.ClientCert, ClientKey: certs.ServerKey}.Load()
-	require.ErrorContains(t, err, "has no PEM certificate in it")
-	require.ErrorContains(t, err, "load the client certificate", "every problem at once")
-
-	_, err = TLSFiles{ServerCA: filepath.Join(t.TempDir(), "missing.pem")}.Load()
-	require.ErrorContains(t, err, "read the server CA certificate")
 }

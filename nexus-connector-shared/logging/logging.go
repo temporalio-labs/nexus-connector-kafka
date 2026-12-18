@@ -9,9 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strings"
 
-	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/report"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
 )
 
@@ -38,17 +36,6 @@ var Format = settings.Define(settings.Variable{
 // Section is the "Logging" section, with Level and Format, for a program's settings.
 func Section() *settings.Section {
 	return &settings.Section{Title: "Logging", Variables: []*settings.Variable{Level.Variable, Format.Variable}}
-}
-
-// ReportSection is the startup report's "Logging" section: the level and format from env, which
-// the program loaded already.
-func ReportSection(env settings.Env) report.Section {
-	level, _ := Level.Get(env)
-	format, _ := Format.Get(env)
-	return report.Section{Title: "Logging", Settings: []report.Setting{
-		report.Env(env, LevelEnvVar, strings.ToLower(level.String())),
-		report.Env(env, FormatEnvVar, format),
-	}}
 }
 
 // New returns a logger writing to w at level ("debug", "info", "warn" or "error"; "" for info) in

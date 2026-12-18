@@ -12,61 +12,52 @@ repo has a copy. Moving to the module is then only a change of import path.
 
 | Package | What it does | Used by |
 |---|---|---|
-| `settings` | Declaring and reading environment variables: `Program`, `Variable`, `Env`, and the parse functions most variables need (`Text`, `RequiredText`, `PositiveInt`, `Bool`, `Duration`, `Minutes`, ...), each returning its default when unset. The only code that reads the process's environment. Generates the tables in `docs/setup.md`. | Every program |
-| `temporalclient` | The Temporal client options every program connects with: `TEMPORAL_*` variables and the profile file, a namespace required (no default), and the payload codec. The startup report's Temporal section. | Every program |
-| `codec` | Encryption: adds the user's payload codec (`TEMPORAL_CODEC_ENDPOINT`, or compiled in) to the client, encrypting payloads and errors, and checks it works at startup. | `temporalclient`, `startup` |
-| `startup` | How a program starts: collect every problem before exiting, connect to Temporal and check the namespace exists, then wait for the payload codec and the program's own system. | Every program's `main` |
-| `logging` | The log: `LOG_LEVEL` and `LOG_FORMAT` (`Section`, for a program's settings), `New` to build the logger, `Install` to make it the default, writing to stderr. | Every program's `main`, `nexushost` |
-| `report` | The startup report's format: settings in sections, defaults marked, durations as people write them, then what the program will do. | Every program |
-| `connector` | The contract between a connector and its host: `Connector` (its settings and how to build it) and `Instance` (register its Nexus service and activities, wait for its system, report, close). | Every connector, `nexushost` |
-| `nexushost` | Runs any `Connector` as a Nexus service, the Outbound Connector: owns `NEXUS_TASK_QUEUE`, the Temporal connection, startup, the report, the worker and shutdown. `Program(conn)` is every variable it reads, for the setup page and docs; `Main(conn)` is a connector's whole `main`. | Each repo's `cmd/outbound`, `configui` |
+| `runner` | Runs a connector. The interface a connector implements (`OutboundConnector`, `InboundConnector`, the optional `SetupPageTester`) and its programs (`OutboundProgram`, `InboundProgram`); `RunOutboundConnector` and `RunInboundConnector`, each a program's whole `main`; `NEXUS_TASK_QUEUE`; the startup log; sending each message to Nexus. | Each repo's `connector` package and `cmd/` programs |
+| `runner/setuppage` | The setup page's view of the programs: `Programs`, the same settings and connector methods, run as the page's Test. Only `cmd/configui` imports it, so the programs never contain the setup page. | Each repo's `cmd/configui` |
+| `connectortest` | The built-in tests every connector runs: `TestOutboundConnector` and `TestInboundConnector`; `RequireProgramHasNoSetupPage` for each program's own test. | Each repo's `connector` tests and `cmd/` programs' tests |
+| `settings` | Declaring and reading environment variables: `Program`, `Variable`, `Env`, and the parse functions most variables need (`Text`, `RequiredText`, `PositiveInt`, `Bool`, `Duration`, `Minutes`, ...), each returning its default when unset. The only code that reads the process's environment. Generates the tables in `docs/setup.md`. | Each repo's `connector` package, `runner` |
+| `temporalclient` | The Temporal client options every program connects with: `TEMPORAL_*` variables and the profile file, a namespace required (no default), and the payload codec. The startup log's Temporal section. | `runner` |
+| `codec` | Encryption: adds the user's payload codec (`TEMPORAL_CODEC_ENDPOINT`, or compiled in) to the client, encrypting payloads and errors, and checks it works at startup. | `temporalclient`, `startup`, `runner` |
+| `startup` | How a program starts: collect every problem before exiting, connect to Temporal and check the namespace exists, then wait for the payload codec and the connector's system. | `runner` |
+| `logging` | The log: `LOG_LEVEL` and `LOG_FORMAT` (`Section`, for a program's settings), `New` to build the logger, `Install` to make it the default, writing to stderr. | `runner` |
+| `report` | The startup log's format: settings in sections, defaults marked, durations as people write them, then what the program will do. | `runner` |
 | `callplugin` | The calling plugin: a worker plugin for callers that holds the Nexus endpoint for a connector's service, so workflows (`Endpoint`) and activities (`ActivityEndpoint`) needn't name it. Each connector wraps it in a typed caller package. | Each connector's caller package |
-| `deadline` | How long an Outbound Connector's call may take: its limit, ending `CallbackMargin` before the caller's Nexus operation times out. | Outbound Connectors |
-| `nexussend` | How an Inbound Connector sends each message, one operation per message: starts the standalone Nexus operation (never twice for one ID, even after a failure), and retries until it starts. | Inbound Connectors |
-| `configui` | The setup page: `configui.go` serves it, `page.go` is what it shows, `check.go` is its Test, `redact.go` keeps secrets out of the Test's messages, `temporal.go` is the Temporal check. Each repo's `configui` command lists its programs and their own checks in `connector.go`. | Each repo's `configui` |
+| `deadline` | How long an activity-backed operation may take: its limit, ending `CallbackMargin` before the caller's Nexus operation times out. | Outbound Connectors with activity-backed operations |
+| `configui` | The setup page: `configui.go` serves it, `page.go` is what it shows, `check.go` is its Test, `redact.go` keeps secrets out of the Test's messages, `temporal.go` is the Temporal check. | `runner/setuppage`, each repo's `cmd/configui` |
+| `tlsfiles` | A TLS connection's files (a private CA, a client certificate and key for mTLS) as a `*tls.Config`: `Files`, `Load`, every problem at once. Each connector declares its own variables for the paths, and may have several sets, such as one per host. | Connectors whose system needs a private CA or mTLS (Kafka, Outbound HTTP) |
 | `test/encryption` | The demo payload codec (AES-256-GCM, `DEMO_ENCRYPTION_KEY`) and its codec server (`go run ./nexus-connector-shared/test/encryption/codecserver`). For demos and tests only. | Demo workers, tests |
-| `test/codectest` | Test helpers: a codec server for the demo codec, a client using it, and a check that a payload is encrypted. | End-to-end tests |
-| `test/configuitest` | Test helpers for a repo's setup page. | Each repo's `configui` tests |
+| `test/codectest` | Test helpers: a codec server for the demo codec, a client using it, and a check that a payload is encrypted. | `connectortest`, end-to-end tests |
+| `test/testcerts` | Test helpers: a CA and the server and client certificates it signs, as PEM files in a test's temporary directory, and a server TLS configuration that can require a client certificate. | `tlsfiles` tests, connectors' TLS and mTLS tests |
+| `test/configuitest` | Test helpers for a setup page, through its API. | `configui` tests |
+| `test/livetest` | Helpers for live tests against a real test account: `Environment` (the account's settings, failing on any unset) and `DeprecationWatcher`. | Each repo's `connector/live_test.go` |
 
-An Outbound Connector's `main` is `nexushost`, which does every startup step (settings, Temporal,
-encryption, the report, waiting for the system, the worker) for the connector it is given:
+Each program's `main` hands the connector's program to the runner, which does every step
+(settings, Temporal, encryption, the startup log, waiting for the system, the worker or the read
+loop, shutdown):
 
 ```go
 func main() {
-	if err := nexushost.Main(myconnector.Connector{}); err != nil {
+	if err := runner.RunOutboundConnector(connector.OutboundProgram); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 ```
 
-An Inbound Connector isn't a worker, so it uses `startup` directly, and its `main` reads as its steps:
-
-```go
-logging.Install(env) // its settings list logging.Section()
-s := startup.New("Inbound Connector", env)
-cfg, err := configFrom(env)
-s.Config(err)
-opts, c := s.Temporal()
-if err := s.Problems(); err != nil {
-	return err // main prints it to stderr and exits
-}
-defer c.Close()
-fmt.Fprintln(os.Stderr, cfg.report(env, opts))
-if err := s.Ready(ctx, connectToTheSystem); err != nil { ... }
-```
+`cmd/inbound` is the same with `runner.RunInboundConnector(connector.InboundProgram)`. See
+[AGENTS.md](../AGENTS.md) for the interface and the call order.
 
 ## Changing it
 
-1. Change it in any one repo, with tests here, and check that repo (`make ci`).
-2. Copy it to the others, which rewrites the module path:
+1. Change it in the SDK, with tests here using made-up programs, and run `make ci`.
+2. Copy it to each connector repo, which rewrites the module path:
 
    ```bash
-   create-nexus-connector/scripts/sync-shared.sh <changed repo> <other repo>...
+   scripts/sync-shared.sh <SDK> <connector repo>...
    ```
 
 3. Run `make ci` in each. Check they are all the same with
-   `sync-shared.sh --check <repo> <repo>...`.
+   `scripts/sync-shared.sh --check <SDK> <repo>...`.
 
 What goes here: anything a second connector would otherwise copy. What doesn't: anything about one
 system, such as Kafka's client, Stripe's API key, or a connector's error types.

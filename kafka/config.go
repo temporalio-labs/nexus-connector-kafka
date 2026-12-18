@@ -1,5 +1,5 @@
 // Package kafka is the Kafka code the Outbound Connector and the Inbound Connector share:
-// connecting, reading one message at a time, and writing. It has no Temporal code.
+// connecting, reading, and writing. It has no Temporal code.
 //
 // The Inbound Connector reads with a GroupMember, which joins a consumer group so Kafka splits the
 // partitions among the running Inbound Connectors. The Outbound Connector only writes.
@@ -21,8 +21,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
-// StartFrom is where a group starts reading a partition it has no committed offset for, or whose
-// committed offset is no longer in the log.
+// StartFrom is where a group starts reading a partition it has no committed offset for. A
+// committed offset no longer in the log resumes at the oldest message left, whatever StartFrom says.
 type StartFrom string
 
 const (
@@ -84,37 +84,52 @@ func WaitForTopics(ctx context.Context, cfg Config, topics []string, retryDelay,
 	if slices.Contains(topics, "") {
 		return "", errors.New("a topic to wait for is empty")
 	}
+	// One client for every attempt: it reconnects by itself.
+	cl, err := kgo.NewClient(cfg.clientOpts()...)
+	if err != nil {
+		return "", fmt.Errorf("create Kafka client: %w", err)
+	}
+	defer cl.Close()
 	for attempt := 1; ; attempt++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
-		cluster, ids, errs := identifyAll(attemptCtx, cfg, topics)
+		ids, errs := identifyWith(attemptCtx, cl, topics)
 		cancel()
-		var missing []string
-		var failures []error
-		for _, topic := range topics {
-			if err := errs[topic]; err != nil {
-				missing = append(missing, topic)
-				if !slices.ContainsFunc(failures, func(f error) bool { return f.Error() == err.Error() }) {
-					failures = append(failures, err) // when Kafka can't be reached, every topic fails the same way
-				}
-				continue
-			}
-			if ids[topic].Internal {
-				return "", fmt.Errorf("topic %q %w", topic, ErrInternalTopic)
-			}
+		missing, why, err := unseen(topics, ids, errs)
+		if err != nil {
+			return "", err
 		}
 		if len(missing) == 0 {
-			return cluster, nil
+			return ids[topics[0]].Cluster, nil
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		failed(attempt, missing, errors.Join(failures...))
+		failed(attempt, missing, why)
 		select {
 		case <-time.After(retryDelay):
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
 	}
+}
+
+// unseen sorts one attempt of WaitForTopics: the topics not seen and why, each reason once (when
+// Kafka can't be reached, every topic fails the same way). err is set if a topic is internal.
+func unseen(topics []string, ids map[string]TopicIdentity, errs map[string]error) (missing []string, why, err error) {
+	var failures []error
+	for _, topic := range topics {
+		if e := errs[topic]; e != nil {
+			missing = append(missing, topic)
+			if !slices.ContainsFunc(failures, func(f error) bool { return f.Error() == e.Error() }) {
+				failures = append(failures, e)
+			}
+			continue
+		}
+		if ids[topic].Internal {
+			return nil, nil, fmt.Errorf("topic %q %w", topic, ErrInternalTopic)
+		}
+	}
+	return missing, errors.Join(failures...), nil
 }
 
 // ConnectAtStartup is WaitForTopics with the delays both programs use when they start, logging
@@ -140,26 +155,6 @@ func ConnectAtStartup(ctx context.Context, cfg Config, topics []string) error {
 func identify(ctx context.Context, cl *kgo.Client, topic string) (TopicIdentity, error) {
 	ids, errs := identifyWith(ctx, cl, []string{topic})
 	return ids[topic], errs[topic]
-}
-
-// identifyAll asks Kafka for every topic's identity in one metadata request, on one client. It
-// returns the cluster ID (empty if no topic was seen), and for each topic its identity or why it
-// couldn't be seen: every topic is in one map or the other.
-func identifyAll(ctx context.Context, cfg Config, topics []string) (string, map[string]TopicIdentity, map[string]error) {
-	cl, err := kgo.NewClient(cfg.clientOpts()...)
-	if err != nil {
-		errs := make(map[string]error, len(topics))
-		for _, topic := range topics {
-			errs[topic] = fmt.Errorf("create Kafka client: %w", err)
-		}
-		return "", nil, errs
-	}
-	defer cl.Close()
-	ids, errs := identifyWith(ctx, cl, topics)
-	for _, id := range ids {
-		return id.Cluster, ids, errs
-	}
-	return "", ids, errs
 }
 
 // identifyWith asks Kafka, through cl, for every topic's identity in one metadata request.

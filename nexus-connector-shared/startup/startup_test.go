@@ -33,7 +33,7 @@ func TestProblems_ReportsEveryProblem(t *testing.T) {
 	s.Config(errors.Join(errors.New("set TOKEN"), errors.New("SIZE must be a number")))
 	s.Add("Failed to connect to Stripe", errors.New("bad key"))
 	s.Add("Never shown", nil)
-	opts, c := s.Temporal()
+	opts, c := s.Temporal(t.Context())
 	require.Nil(t, c)
 	require.Equal(t, "ns", opts.Namespace)
 	require.EqualError(t, s.Problems(), "The Outbound Connector can't start:\n"+
@@ -47,7 +47,7 @@ func TestProblems_NamespaceRequired(t *testing.T) {
 	s := New("Outbound Connector", settings.Map{"TEMPORAL_CONFIG_FILE": filepath.Join(t.TempDir(), "none.toml")})
 	s.Dial = func(client.Options) (client.Client, error) { t.Fatal("dialed without a namespace"); return nil, nil }
 	s.Config(errors.New("set TOKEN"))
-	_, c := s.Temporal()
+	_, c := s.Temporal(t.Context())
 	require.Nil(t, c)
 	require.EqualError(t, s.Problems(), "The Outbound Connector can't start:\n"+
 		"Invalid Outbound Connector configuration:\n  - set TOKEN\n"+
@@ -68,7 +68,7 @@ func TestTemporal_BadClientConfiguration(t *testing.T) {
 		require.Fail(t, "dialed with options that didn't load")
 		return nil, nil
 	}
-	_, c := s.Temporal()
+	_, c := s.Temporal(t.Context())
 	require.Nil(t, c)
 	require.ErrorContains(t, s.Problems(), "Failed to load Temporal client configuration:\n  - ")
 }
@@ -78,7 +78,7 @@ func TestTemporal_AppliesTheCodec(t *testing.T) {
 	var dialed client.Options
 	s := New("Outbound Connector", env(t, settings.Map{"TEMPORAL_CODEC_ENDPOINT": "http://localhost:1"}))
 	s.Dial = func(opts client.Options) (client.Client, error) { dialed = opts; return nil, errors.New("not dialing") }
-	opts, _ := s.Temporal()
+	opts, _ := s.Temporal(t.Context())
 	require.NotNil(t, opts.DataConverter)
 	require.NotNil(t, opts.FailureConverter)
 	require.NotNil(t, dialed.DataConverter, "it dials with the codec")
@@ -91,7 +91,7 @@ func TestTemporal_ClientLogsThroughLogger(t *testing.T) {
 	s := New("Outbound Connector", env(t, nil))
 	s.Logger = slog.New(slog.NewJSONHandler(&buf, nil))
 	s.Dial = func(opts client.Options) (client.Client, error) { dialed = opts; return nil, errors.New("not dialing") }
-	s.Temporal()
+	s.Temporal(t.Context())
 	require.NotNil(t, dialed.Logger, "it dials with a logger")
 	dialed.Logger.Info("from the SDK", "k", "v")
 	require.Contains(t, buf.String(), `"msg":"from the SDK","k":"v"`)
@@ -119,7 +119,7 @@ func TestReady_WaitsForTheCodecFirst(t *testing.T) {
 	s := New("Outbound Connector", env(t, settings.Map{"TEMPORAL_CODEC_ENDPOINT": "http://127.0.0.1:1"}))
 	s.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 	s.Dial = func(client.Options) (client.Client, error) { return nil, errors.New("not dialing") }
-	s.Temporal()
+	s.Temporal(t.Context())
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	called := false
@@ -161,8 +161,30 @@ type fakeService struct {
 	err error
 }
 
-func (s fakeService) DescribeNamespace(context.Context, *workflowservice.DescribeNamespaceRequest, ...grpc.CallOption) (*workflowservice.DescribeNamespaceResponse, error) {
+// errNoAnswer makes fakeService's DescribeNamespace wait until its ctx ends, as a server that
+// doesn't answer.
+var errNoAnswer = errors.New("no answer")
+
+func (s fakeService) DescribeNamespace(ctx context.Context, _ *workflowservice.DescribeNamespaceRequest, _ ...grpc.CallOption) (*workflowservice.DescribeNamespaceResponse, error) {
+	if s.err == errNoAnswer {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	return &workflowservice.DescribeNamespaceResponse{}, s.err
+}
+
+// Stopping the program while the namespace check waits for an answer ends the check at once, not
+// after its timeout.
+func TestConnect_StopsWhenContextEnds(t *testing.T) {
+	s := New("Inbound Connector", env(t, nil))
+	s.Dial = func(client.Options) (client.Client, error) { return &fakeClient{describeErr: errNoAnswer}, nil }
+	_, err := s.TemporalOptions()
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	start := time.Now()
+	s.Connect(ctx)
+	require.Less(t, time.Since(start), time.Second)
 }
 
 // A namespace Temporal says doesn't exist is a startup problem, reported with the rest, rather than
@@ -172,7 +194,7 @@ func TestTemporal_NamespaceMustExist(t *testing.T) {
 	s := New("Inbound Connector", env(t, nil))
 	s.Dial = func(client.Options) (client.Client, error) { return fake, nil }
 	s.Config(errors.New("set TOKEN"))
-	s.Temporal()
+	s.Temporal(t.Context())
 	require.EqualError(t, s.Problems(), "The Inbound Connector can't start:\n"+
 		"Invalid Inbound Connector configuration:\n  - set TOKEN\n"+
 		"Failed to connect to Temporal:\n  - namespace \"ns\" doesn't exist: create it, or set TEMPORAL_NAMESPACE to one that does")
@@ -181,7 +203,7 @@ func TestTemporal_NamespaceMustExist(t *testing.T) {
 	for _, answer := range []error{nil, serviceerror.NewPermissionDenied("not allowed", "")} {
 		s := New("Inbound Connector", env(t, nil))
 		s.Dial = func(client.Options) (client.Client, error) { return &fakeClient{describeErr: answer}, nil }
-		_, c := s.Temporal()
+		_, c := s.Temporal(t.Context())
 		require.NotNil(t, c)
 		require.NoError(t, s.Problems())
 	}

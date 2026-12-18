@@ -1,66 +1,35 @@
-// Package setup lists every environment variable the Inbound Connector and the Outbound Connector
-// read: the Inbound Connector's as a settings.Program (Inbound), the Outbound Connector's own as
-// connector.Settings (Outbound), to which nexushost adds NEXUS_TASK_QUEUE and the Temporal section.
+// Package setup declares every environment variable of the Kafka connector's own: the Kafka
+// variables both programs read (KafkaSection, in kafka.go), the Inbound Connector's
+// (InboundSection, with its consumers, in consumers.go), the Outbound Connector's (OutboundSection)
+// and the proxy (NetworkSection). The connector package lists them in each program's Settings; the
+// runner adds the rest: NEXUS_TASK_QUEUE, logging and Temporal.
 //
-// The variables are declared here for the programs, the setup page (configui) and the docs
-// (configui/gendocs) to share. The Kafka variables both programs read are KafkaSection, in
-// kafka.go. The Inbound Connector's consumers are JSON in one variable, described field by field in
-// consumers.go. Add a new variable here, or there for a Kafka one, with its help text and check, then
-// run `make docs`.
+// The variables are declared here for the programs, the setup page and the docs
+// (cmd/gendocs) to share. Add a new variable here, or in kafka.go for a Kafka one, with its help
+// text and check, then run `make docs`.
 package setup
 
 import (
 	"time"
 
-	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/connector"
-	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/logging"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
 )
 
-// Inbound is the Inbound Connector's process and every environment variable it reads.
-var Inbound = &settings.Program{
-	ID:      "inbound",
-	Name:    "Inbound Connector",
-	Command: "go run ./inbound",
-	Sections: []*settings.Section{
-		KafkaSection,
-		{Title: "Inbound Connector", Variables: []*settings.Variable{
-			InboundConfig.Variable, InboundConfigFile.Variable, InboundStatusInterval.Variable,
-		}},
-		logging.Section(),
-		temporalSection,
-		networkSection,
-	},
-	Rules: append([]func(settings.Env) error{consumersRule}, KafkaRules...),
-}
+// InboundSection is the Inbound Connector's own variables: its consumers, and the status line.
+var InboundSection = &settings.Section{Title: "Inbound Connector", Variables: []*settings.Variable{
+	InboundConfig.Variable, InboundConfigFile.Variable, InboundStatusInterval.Variable,
+}}
 
-// Outbound is every environment variable the Outbound Connector (package kafka/outbound) reads
-// besides the ones nexushost adds: NEXUS_TASK_QUEUE first and the Temporal section last.
-// nexushost.Program(outbound.Connector{}) is the whole program.
-var Outbound = connector.Settings{
-	Sections: []*settings.Section{
-		KafkaSection,
-		{Title: "Outbound Connector", Variables: []*settings.Variable{KafkaTopics.Variable}},
-		networkSection,
-	},
-	Rules:        KafkaRules,
-	TemporalDocs: temporalDocs,
-}
+// OutboundSection is the Outbound Connector's own variable: the topics callers may write to.
+var OutboundSection = &settings.Section{Title: "Outbound Connector", Variables: []*settings.Variable{KafkaTopics.Variable}}
 
-// temporalDocs is added to TEMPORAL_ADDRESS's help in the docs, for both programs.
-const temporalDocs = "See [Connecting to Temporal Cloud](#connecting-to-temporal-cloud)."
+// InboundRules check the Inbound Connector's variables against each other: the consumers, then
+// the Kafka rules. Each returns every problem it finds, or nil.
+var InboundRules = append([]func(settings.Env) error{consumersRule}, KafkaRules...)
 
-// temporalSection is the Inbound Connector's Temporal variables; nexushost adds the Outbound
-// Connector's. The Temporal SDK's envconfig reads them, so they have no check here.
-var temporalSection = settings.Temporal{
-	NamespaceHelp: "The namespace the Inbound Connector runs in. It needs standalone Nexus operations enabled. " +
-		"There is no default: the Inbound Connector won't start unless this or the profile file sets it.",
-	Docs: temporalDocs,
-}.Section()
-
-// networkSection is the proxy variables both programs' connection to Temporal reads. Kafka doesn't
+// NetworkSection is the proxy variables both programs' connection to Temporal reads. Kafka doesn't
 // use them: franz-go dials brokers directly, with a plain net.Dialer.
-var networkSection = &settings.Section{Title: "Network", Variables: []*settings.Variable{
+var NetworkSection = &settings.Section{Title: "Network", Variables: []*settings.Variable{
 	{
 		Name: "HTTPS_PROXY", Default: "none", External: "gRPC", Aliases: []string{"https_proxy"},
 		Mask: settings.MaskURLPassword,

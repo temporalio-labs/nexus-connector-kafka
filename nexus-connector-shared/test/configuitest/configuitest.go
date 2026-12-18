@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/configui"
@@ -25,17 +24,6 @@ func BaseEnv(t *testing.T, vars settings.Map) settings.Map {
 		env[k] = v
 	}
 	return env
-}
-
-// WithTemporalTimeout is a copy of programs whose Temporal checks give up after d, for a test that
-// connects to an address nothing answers on.
-func WithTemporalTimeout(programs []configui.Program, d time.Duration) []configui.Program {
-	out := make([]configui.Program, len(programs))
-	for i, p := range programs {
-		p.TemporalTimeout = d
-		out[i] = p
-	}
-	return out
 }
 
 // Get sends a GET for path to h, as from localhost.

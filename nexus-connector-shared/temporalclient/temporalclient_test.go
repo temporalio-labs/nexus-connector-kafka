@@ -71,7 +71,7 @@ func TestSection(t *testing.T) {
 	env := settings.Map{"TEMPORAL_CONFIG_FILE": none, "TEMPORAL_NAMESPACE": "ns", "TEMPORAL_CODEC_ENDPOINT": "http://codec.example", "TEMPORAL_CODEC_AUTH": "Bearer never_shown"}
 	opts, err := Options(env)
 	require.NoError(t, err)
-	section := Section(env, opts)
+	section := Section(env, opts, err)
 	require.Equal(t, "Temporal", section.Title)
 	require.Equal(t, report.Setting{Name: "namespace", Value: "ns"}, section.Settings[0])
 	require.Equal(t, report.Setting{Name: "address", Value: "localhost:7233 (default)"}, section.Settings[1])
@@ -82,9 +82,20 @@ func TestSection(t *testing.T) {
 	env = settings.Map{"TEMPORAL_CONFIG_FILE": none, "TEMPORAL_NAMESPACE": "mine", "TEMPORAL_ADDRESS": "t.example:7233"}
 	opts, err = Options(env)
 	require.NoError(t, err)
-	section = Section(env, opts)
+	section = Section(env, opts, err)
 	require.Equal(t, "mine", section.Settings[0].Value)
 	require.Equal(t, "t.example:7233", section.Settings[1].Value)
+}
+
+// Options that didn't load are shown as the environment sets them, and the section is marked invalid.
+func TestSection_Invalid(t *testing.T) {
+	env := settings.Map{"TEMPORAL_CONFIG_FILE": filepath.Join(t.TempDir(), "none.toml"), "TEMPORAL_ADDRESS": "t.example:7233", "TEMPORAL_TLS": "yes"}
+	opts, err := Options(env)
+	require.Error(t, err)
+	section := Section(env, opts, err)
+	require.Equal(t, "Temporal (invalid: see below)", section.Title)
+	require.Equal(t, report.Setting{Name: "namespace", Value: "not set"}, section.Settings[0])
+	require.Equal(t, report.Setting{Name: "address", Value: "t.example:7233"}, section.Settings[1])
 }
 
 // A namespace of only whitespace, from the variable or the profile file, names nothing.
