@@ -68,6 +68,9 @@ func startDevServer(t *testing.T) *devServer {
 		ExtraArgs: []string{
 			"--namespace", testNamespace,
 			"--dynamic-config-value", "nexusoperation.enableStandalone=true",
+			// For operations backed by a standalone activity (temporalnexus.StartActivity), which
+			// the server completes through a callback.
+			"--dynamic-config-value", "activity.enableCallbacks=true",
 		},
 	})
 	require.NoError(t, err)

@@ -146,7 +146,8 @@ func TestEndToEnd_ReceiverGetsTheValueAsAString(t *testing.T) {
 	)
 	startInbound(t, env.kafkaCfg, "g", env.starter)
 	env.receiver.waitFor(t, 2)
-	require.Equal(t, []string{`{"id": 1, "name": "Zoë"}`, ""}, env.receiver.values())
+	// The two keys go to different partitions, which have no order between them.
+	require.ElementsMatch(t, []string{`{"id": 1, "name": "Zoë"}`, ""}, env.receiver.values())
 }
 
 // With byteValues, a receiver gets exactly each message's bytes as valueBytes, even ones that
@@ -159,7 +160,7 @@ func TestEndToEnd_ReceiverGetsByteValues(t *testing.T) {
 	env.receiver.waitFor(t, 2)
 	env.receiver.mu.Lock()
 	defer env.receiver.mu.Unlock()
-	require.Equal(t, []kafkaapi.ReceiveInput{{ValueBytes: binary}, {ValueBytes: []byte{}}}, env.receiver.inputs)
+	require.ElementsMatch(t, []kafkaapi.ReceiveInput{{ValueBytes: binary}, {ValueBytes: []byte{}}}, env.receiver.inputs)
 }
 
 // A message delivered again matches the completed operation and starts nothing new.

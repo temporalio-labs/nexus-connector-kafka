@@ -94,9 +94,13 @@ func backoff(attempt int) time.Duration {
 }
 
 // checkSize returns an error wrapping ErrMessageCannotBeSent if input, encoded by dc, is over
-// maxInputSize, and an error to retry if it can't be encoded, such as a codec server down.
+// maxInputSize, or if dc's payload converter can't encode this value (it would refuse it on every
+// try), and an error to retry if a codec fails, such as a codec server down.
 func checkSize(dc converter.DataConverter, input any) error {
 	payload, err := dc.ToPayload(input)
+	if errors.Is(err, converter.ErrUnableToEncode) || errors.Is(err, converter.ErrUnableToFindConverter) {
+		return fmt.Errorf("%w: its input can't be encoded: %w", ErrMessageCannotBeSent, err)
+	}
 	if err != nil {
 		return fmt.Errorf("encode the operation's input: %w", err)
 	}

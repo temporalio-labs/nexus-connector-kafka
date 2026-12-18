@@ -1,6 +1,6 @@
 // Package inbound is the Inbound Connector's read loop (the connector package's Inbound runs it):
 // for each consumer, it joins a Kafka consumer group and sends each message to the consumer's
-// Nexus receiver, one message at a time, committing a message only once it is sent or in the
+// Nexus receiver, in order, marking a message for commit only once it is sent or in the
 // dead-letter topic. The runner starts each operation (runner.SendToNexus): this package is only
 // about Kafka.
 package inbound

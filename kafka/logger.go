@@ -3,8 +3,6 @@ package kafka
 import (
 	"context"
 	"log/slog"
-	"strings"
-	"sync/atomic"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 )
@@ -50,21 +48,4 @@ func (l clientLogger) Log(level kgo.LogLevel, msg string, keyvals ...any) {
 		return
 	}
 	slog.Default().Log(context.Background(), lvl, "Kafka client: "+msg, append([]any{"component", "kafka-client"}, keyvals...)...)
-}
-
-// groupLogger is a GroupMember's clientLogger. chooseStarts commits before franz-go has set up its
-// own record of the group's commits, so franz-go warns that the reply came "after our group session
-// has ended ... (were we kicked from the group?)" on every first start. The commit succeeded (its
-// errors are checked), so that warning is dropped while chooseStarts commits.
-type groupLogger struct {
-	kgo.Logger
-	committingStarts *atomic.Bool
-}
-
-// Log logs as the wrapped Logger does, except that warning.
-func (l groupLogger) Log(level kgo.LogLevel, msg string, keyvals ...any) {
-	if l.committingStarts.Load() && strings.HasPrefix(msg, "received an OffsetCommitResponse after our group session has ended") {
-		return
-	}
-	l.Logger.Log(level, msg, keyvals...)
 }

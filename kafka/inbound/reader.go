@@ -15,17 +15,15 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// commitTimeout bounds committing a delivered message.
-const commitTimeout = 10 * time.Second
-
 // deadLetterWriter writes records to the dead-letter topic.
 type deadLetterWriter interface {
 	Write(ctx context.Context, rec *kgo.Record) error
 }
 
 // reader reads one consumer's topic as a member of a consumer group and starts one Nexus operation for
-// each message, one message at a time. It commits a message only after it has an operation (or is
-// in the dead-letter topic), so a crash means messages are delivered again, never lost.
+// each message, in order. It marks a message done only once it has an operation (or is in the
+// dead-letter topic), so a message read again after a crash or rebalance is never lost; its
+// operation ID means it starts nothing new.
 type reader struct {
 	member *kafka.GroupMember
 	// join joins the consumer group again, for runRejoining after reading failed.
@@ -70,7 +68,7 @@ func rejoinBackoff(attempt int) time.Duration {
 // runRejoining runs r until ctx ends, then closes its member. When reading fails for good, such as
 // for a deleted topic or a failed authorization, it logs why, leaves the group, waits rejoinDelay and
 // joins again, so the consumer recovers once the cause is fixed, and the other consumers never stop.
-// Leaving commits nothing more: a message that was out is read again from the last commit. It
+// Leaving commits the messages marked done; one that wasn't is read again. It
 // returns an error only for a bug in sending (see errSendFailed), which stops the program.
 func (r *reader) runRejoining(ctx context.Context) error {
 	for attempt := 1; ; attempt++ {
@@ -125,66 +123,22 @@ func (r *reader) run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !msg.Empty() {
-			r.deliveryStarted.Store(time.Now().UnixNano())
+		r.deliveryStarted.Store(time.Now().UnixNano())
+		source, err := r.source(ctx)
+		if err == nil {
+			err = r.deliver(ctx, source, msg.Record)
 		}
-		err = r.deliverBeforeRebalance(ctx, msg)
 		r.deliveryStarted.Store(0)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil // stopping; the message isn't committed, so it is delivered again
+				return nil // stopping; the message isn't marked, so it is delivered again
 			}
-			if errors.Is(err, errSendFailed) {
-				return err
-			}
-			// A rebalance is waiting, and Kafka removes a member that holds one up too long.
-			r.logger.Warn("A rebalance is waiting; releasing the message, which will be delivered again",
-				"partition", msg.Record.Partition, "offset", msg.Record.Offset)
-			r.member.Release(msg)
-			continue
+			return err // errSendFailed
 		}
-		// Commit even if the Inbound Connector is stopping, so a clean stop doesn't deliver a
-		// delivered message again.
-		commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
-		err = r.member.Commit(commitCtx, msg)
-		cancel()
-		if msg.Empty() {
-			continue
-		}
-		if err != nil {
-			// Delivered but not committed. If this Inbound Connector keeps the partition, its next
-			// commit covers this message too. If the partition moves to another Inbound Connector, or
-			// this one restarts, the message is delivered again, to the same operation ID, which
-			// doesn't start it again.
-			r.logger.Warn("Commit failed; this message may be read again", "partition", msg.Record.Partition,
-				"offset", msg.Record.Offset, "error", err)
-		}
+		r.member.Done(msg)
 		r.lastDelivered.Store(time.Now().UnixNano())
 		r.logger.Debug("Delivered message", "partition", msg.Record.Partition, "offset", msg.Record.Offset)
 	}
-}
-
-// deliverBeforeRebalance delivers msg, giving up if a rebalance is waiting. It returns an error if
-// ctx ends or it gave up.
-func (r *reader) deliverBeforeRebalance(ctx context.Context, msg kafka.Message) error {
-	if msg.Empty() {
-		return nil
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	wanted := r.member.RebalanceWanted()
-	go func() {
-		select {
-		case <-wanted:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	source, err := r.source(ctx)
-	if err != nil {
-		return err
-	}
-	return r.deliver(ctx, source, msg.Record)
 }
 
 // errNotUTF8 is the dead-letter reason for a message whose value can't be sent as a string.
@@ -229,11 +183,11 @@ func (r *reader) deliver(ctx context.Context, source string, rec kafka.Record) e
 }
 
 // deadLetter writes rec to the dead-letter topic, retrying until it is written or ctx ends: the
-// message is committed once this returns, so it must not be dropped. If Kafka refuses the dead letter
+// message is marked done once this returns, so it must not be dropped. If Kafka refuses the dead letter
 // for good, such as MESSAGE_TOO_LARGE, it writes one without the message's value, key and headers
 // instead, so the stream moves on and the dead-letter topic still records where the message is; only
 // if Kafka refuses that too does it keep retrying. With deleteDeadLetters, it deletes rec instead: it
-// logs it and returns, so the message is committed and never delivered. It stays in Kafka until
+// logs it and returns, so the message is marked done and never delivered. It stays in Kafka until
 // retention removes it.
 func (r *reader) deadLetter(ctx context.Context, rec kafka.Record, reason error) error {
 	if r.deleteDeadLetters {
@@ -263,7 +217,7 @@ func (r *reader) deadLetter(ctx context.Context, rec kafka.Record, reason error)
 		}
 		if errors.Is(err, kafka.ErrRejected) {
 			// Retrying won't change it, but the message must not be dropped: the consumer waits here,
-			// uncommitted, until the topic is fixed and the Inbound Connector restarted.
+			// not marked done, until the topic is fixed and the Inbound Connector restarted.
 			r.logger.Error("Kafka refused the dead letter for good, even without the message's value, so this consumer can't go on: "+
 				"fix the dead-letter topic (such as its permissions), then restart, or set deleteDeadLetters; retrying",
 				"attempt", attempt, "deadLetterTopic", r.deadLetterTopic, "partition", rec.Partition, "offset", rec.Offset, "error", err)

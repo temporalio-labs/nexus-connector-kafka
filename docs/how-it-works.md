@@ -34,13 +34,14 @@ Each topic is a **consumer** with its own Kafka client, consumer group and log l
 consumer is a live member of its group: Kafka splits the topic's partitions among the group's
 members, so running more Inbound Connectors spreads the load, up to one per partition.
 
-**One message at a time.** Each consumer waits for a message, starts its standalone Nexus operation,
-commits once Temporal accepts it, then reads the next. It doesn't wait for the operation to finish,
+**One operation start at a time.** Each consumer starts each message's standalone Nexus operation in
+turn, and marks the message for commit once Temporal accepts it; commits go to Kafka every few
+seconds, and when the consumer stops or gives up partitions. It doesn't wait for the operation to finish,
 and it never receives results. A message that can't be delivered yet, such as while Temporal is
 unreachable, holds up that consumer in that process; other consumers carry on.
 
-**At least once, never two operations.** A message read again (after a restart, rebalance or failed
-commit) gets the same operation ID, `kafka-<source>-<partition>-<offset>-<timestamp>`, where
+**At least once, never two operations.** A message read again (after a crash, a rebalance, or a
+commit that hadn't been sent yet) gets the same operation ID, `kafka-<source>-<partition>-<offset>-<timestamp>`, where
 `<source>` hashes the cluster, topic and group. The start uses `USE_EXISTING` and
 `REJECT_DUPLICATE`, so a message read again attaches to its operation or counts as delivered, even
 if that operation failed. A failed operation is handled in Temporal, never run again by the Inbound
@@ -67,12 +68,10 @@ only for a problem found at startup.
 
 ### Where reading starts
 
-A group with committed offsets continues after them. For a partition with no committed offset, or
-one whose committed offset is no longer in the partition (retention removed it, or the topic was
-created again), the consumer's `startFrom` decides: `oldest`, the default, or `newest`. `newest`
-applies only on the group's first start; a partition added to the topic later starts at its oldest
-message, so nothing written to it is skipped. The Inbound Connector commits the start it chose
-before reading, so a restart before the first commit starts at the same place.
+A group with committed offsets continues after them. A committed offset no longer in the partition
+(retention removed it, or the topic was created again) resumes at the oldest message left. For a
+partition the group has never committed, including one added to the topic later, the consumer's
+`startFrom` decides: `oldest`, the default, or `newest`, only messages written from then on.
 
 ## The Outbound Connector
 

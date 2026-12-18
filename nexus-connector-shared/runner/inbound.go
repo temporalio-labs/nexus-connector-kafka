@@ -64,7 +64,7 @@ func RunInbound(ctx context.Context, p InboundProgram, env settings.Env, startup
 	}
 	_, _ = fmt.Fprintln(startupLog, report.Format(InboundName, sections, behavior))
 
-	c := s.Connect()
+	c := s.Connect(ctx)
 	if err := s.Problems(); err != nil {
 		if configured {
 			_ = conn.ReleaseResources()

@@ -110,11 +110,9 @@ var ConsumerFields = []ConsumerField{
 	},
 	{
 		Name: "startFrom", Default: "`oldest`",
-		Help: "Where a partition starts when the consumer group has no committed offset for it, or its committed offset is no " +
-			"longer in the partition (retention removed it, or the topic was created again; a warning says so): `oldest`, every message " +
-			"still in the topic, or `newest`, only messages written from then on. `newest` is for the group's first start: once the " +
-			"group has a committed offset on any partition of the topic, a partition with none (one added since) starts at `oldest`, " +
-			"so nothing written to it is skipped. See " +
+		Help: "Where a partition starts when the consumer group has never committed an offset for it: `oldest`, every message " +
+			"still in the topic, or `newest`, only messages written from then on. A committed offset no longer in the partition " +
+			"(retention removed it, or the topic was created again) resumes at the oldest message left. See " +
 			"[How it works](how-it-works.md#where-reading-starts).",
 		set: func(r *Consumer, raw json.RawMessage) error {
 			v, err := str(raw)

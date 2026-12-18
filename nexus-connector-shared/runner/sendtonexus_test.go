@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/converter"
@@ -48,6 +49,28 @@ func TestCheckSize(t *testing.T) {
 	require.ErrorIs(t, err, ErrMessageCannotBeSent)
 	require.ErrorContains(t, err, "over the")
 }
+
+// A value the payload converter can't encode is refused for good; a codec that fails, such as a
+// codec server down, is retried.
+func TestCheckSize_EncodingErrors(t *testing.T) {
+	dc := converter.GetDefaultDataConverter()
+	err := checkSize(dc, make(chan int)) // JSON can't encode a channel
+	require.ErrorIs(t, err, ErrMessageCannotBeSent)
+
+	down := converter.NewCodecDataConverter(dc, failingCodec{})
+	err = checkSize(down, "a message")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrMessageCannotBeSent)
+}
+
+// failingCodec fails every encode, as a remote codec does while its server is down.
+type failingCodec struct{}
+
+func (failingCodec) Encode([]*commonpb.Payload) ([]*commonpb.Payload, error) {
+	return nil, errors.New("codec server unreachable")
+}
+
+func (failingCodec) Decode(p []*commonpb.Payload) ([]*commonpb.Payload, error) { return p, nil }
 
 func TestBackoff(t *testing.T) {
 	require.Equal(t, time.Second, backoff(1))

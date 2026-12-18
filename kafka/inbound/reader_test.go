@@ -280,8 +280,8 @@ func TestInbound_OneOperationPerMessageInOrder(t *testing.T) {
 	require.Contains(t, starter.ids, opID(t, cfg, 1, 1))
 }
 
-// A delivered message is committed: an Inbound Connector started later for the group delivers only
-// new messages.
+// A delivered message is committed (at the latest when the Inbound Connector stops): one started
+// later for the group delivers only new messages.
 func TestInbound_RestartDoesNotRedeliver(t *testing.T) {
 	cfg := testenv.Kafka(t)
 	produce(t, cfg, 0, "m0", "m1")
@@ -299,9 +299,9 @@ func TestInbound_RestartDoesNotRedeliver(t *testing.T) {
 	require.Equal(t, []string{"m2"}, second.values())
 }
 
-// An Inbound Connector reads one message at a time: while the first can't be delivered, the next
-// isn't tried. Stopped then, it commits nothing, so the next one delivers that message again, with
-// the same operation ID, so the operation already started matches.
+// An Inbound Connector delivers a partition's messages in order: while the first can't be delivered,
+// the next isn't tried. Stopped then, it commits nothing, so the next one delivers that message
+// again, with the same operation ID, so the operation already started matches.
 func TestInbound_UncommittedMessageIsDeliveredAgainWithTheSameID(t *testing.T) {
 	cfg := testenv.Kafka(t)
 	produce(t, cfg, 0, "m0", "m1", "m2")
@@ -327,9 +327,8 @@ func TestInbound_UncommittedMessageIsDeliveredAgainWithTheSameID(t *testing.T) {
 }
 
 // A message that can't be delivered doesn't hold up a rebalance: when another Inbound Connector
-// joins the group, the stuck one releases its message without committing it, so the partitions it
-// hands over are delivered by the newcomer and the ones it keeps are delivered again, not skipped.
-// The released message is delivered with the operation ID it was first tried with.
+// joins the group, the partitions handed over are delivered by the newcomer from the last commit,
+// and nothing is skipped. A message both try is started with the same operation ID.
 func TestInbound_StuckMessageDoesNotBlockARebalance(t *testing.T) {
 	cfg := testenv.Kafka(t)
 	produce(t, cfg, 0, "a0", "a1")
@@ -524,31 +523,6 @@ func TestInbound_NonUTF8ValueGoesToTheDeadLetterTopic(t *testing.T) {
 	starter.mu.Lock()
 	defer starter.mu.Unlock()
 	require.Zero(t, starter.attempts[opID(t, cfg, 0, 0)], "never sent")
-}
-
-// The topic's identity is asked for every message, so a topic deleted and created again while the
-// Inbound Connector runs gets operation IDs of its own.
-func TestInbound_IdentityIsCheckedForEveryMessage(t *testing.T) {
-	cfg := testenv.Kafka(t)
-	var current atomic.Value
-	current.Store(kafka.TopicIdentity{Cluster: "c", TopicID: "first"})
-	starter := newFakeStarter()
-	startInbound(t, cfg, "g", starter, func(rd *reader) {
-		rd.identify = func(context.Context) (kafka.TopicIdentity, error) { return current.Load().(kafka.TopicIdentity), nil }
-	})
-
-	produce(t, cfg, 0, "m0")
-	starter.waitFor(t, 1)
-	second := kafka.TopicIdentity{Cluster: "c", TopicID: "second"}
-	current.Store(second)
-	produce(t, cfg, 0, "m1")
-	starter.waitFor(t, 2)
-
-	first, again := recordAt(t, cfg, 0, 0), recordAt(t, cfg, 0, 1)
-	starter.mu.Lock()
-	defer starter.mu.Unlock()
-	require.Equal(t, operationID(sourceKey(kafka.TopicIdentity{Cluster: "c", TopicID: "first"}, testenv.Topic, "g"), first), starter.ids[0])
-	require.Equal(t, operationID(sourceKey(second, testenv.Topic, "g"), again), starter.ids[1])
 }
 
 // With deleteDeadLetters, a message that can't be delivered is deleted: nothing is written, and

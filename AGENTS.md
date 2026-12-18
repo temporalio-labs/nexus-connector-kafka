@@ -20,7 +20,7 @@ Connector and the Outbound Connector.
 
 | Program | Use it to | How it reaches Temporal |
 |---|---|---|
-| `cmd/inbound` | Move every message from one or more topics into Temporal as it arrives. | For each consumer (a topic and its endpoint, in JSON), joins a Kafka consumer group and starts one standalone Nexus operation per message, one message at a time, through the consumer's Nexus endpoint, on a service you implement: `KafkaMessageReceiver.receive`, whose input is the message's value: `{value}`, a string, or with the consumer's `byteValues`, `{valueBytes}`, bytes. One-way: it never receives results. |
+| `cmd/inbound` | Move every message from one or more topics into Temporal as it arrives. | For each consumer (a topic and its endpoint, in JSON), joins a Kafka consumer group and starts one standalone Nexus operation per message, in order within each partition, through the consumer's Nexus endpoint, on a service you implement: `KafkaMessageReceiver.receive`, whose input is the message's value: `{value}`, a string, or with the consumer's `byteValues`, `{valueBytes}`, bytes. One-way: it never receives results. |
 | `cmd/outbound` | Let workflows write to Kafka. | Serves `KafkaService.write` as a Nexus operation behind a Nexus endpoint. Workflows call it, naming a topic on its allowlist (`KAFKA_TOPICS`): from Go with the calling plugin (`kafkacaller`), or from any language through Nexus directly. |
 
 Both programs are run by the shared runner (`nexus-connector-shared/runner`): each `cmd/` main only
@@ -132,8 +132,8 @@ selected Temporal profile file sets beside each `TEMPORAL_*` field.
    lists every variable. It starts no consumer until Kafka has every consumer's topic and dead-letter
    topic.
 7. **Scale out** by running more Inbound Connectors with the same consumers, up to one per partition.
-   Each consumer reads one message at a time, roughly one operation start per round trip to Temporal
-   per process, so this is how to go faster. Every process runs every consumer; split a busy topic
+   Each consumer starts one operation at a time, roughly one per round trip to Temporal per
+   process, so this is how to go faster. Every process runs every consumer; split a busy topic
    into its own deployment.
 
 ## Run the Outbound Connector
@@ -208,7 +208,7 @@ encrypted, and the demo (`DEMO_ENCRYPTION_KEY`, `go run ./nexus-connector-shared
   Connector sends as fast as it reads.
 - **The Inbound Connector won't dead-letter on outages.** Only messages whose value isn't valid
   UTF-8 (unless the consumer sets `byteValues`), or that are too large for an operation's input, go to the dead-letter topic. Every other error, such as Temporal unreachable or
-  an endpoint that doesn't exist, is retried forever, and the stream waits: one message at a time,
+  an endpoint that doesn't exist, is retried forever, and the stream waits: a consumer starts one operation at a time,
   so that message holds up every partition its consumer has in that process. Read the Inbound
   Connector's log, not the dead-letter topic, to diagnose a stalled stream.
 - **Messages can be processed out of order.** The Inbound Connector never waits for an operation
@@ -429,17 +429,23 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 ### How the code works
 
 **`kafka/`**
-- `GroupMember` (Inbound Connector) is a kgo consumer group with `DisableAutoCommit` and
-  `BlockRebalanceOnPoll`.
-  - `chooseStarts` (`AdjustFetchOffsetsFn`) resolves each assigned partition's start with
-    `startOffset` and commits it before consuming. A release or stop before the first
-    commit then can't let the next member choose `newest` again.
-  - `Commit`, `Release`, and `Close` must call `AllowRebalance`, or leaving the group hangs.
-  - `OnPartitionsCallbackBlocked` closes `RebalanceWanted()`. `Next` then returns early, and the
-    Inbound Connector `Release`s an undelivered message: `SetOffsets` back to it, then
-    `AllowRebalance`.
+- `GroupMember` (Inbound Connector) is an ordinary kgo consumer group with `AutoCommitMarks`:
+  `Done` marks a message (`MarkCommitRecords`), and kgo commits marks every 5s. Its
+  `OnPartitionsRevoked` (`revoked`) calls `CommitMarkedOffsets`, since setting one replaces kgo's
+  default commit on revoke; `Close` leaves the group, which runs it too. Rebalances are never
+  blocked: a message being sent when its partition moves is read again by the next member, with
+  the same operation ID.
+- `Next` buffers what `PollFetches` returns and skips records from partitions the member no longer
+  has.
+- `startFrom` is `ConsumeStartOffset` (`AtStart` or `AtEnd`), used only for a partition the group
+  has never committed, including one added while the group runs. `ConsumeResetOffset` is left at
+  kgo's default, so a committed offset no longer in the log (retention, a recreated topic) resumes
+  at the oldest message left, even with `newest`. Don't set `ConsumeResetOffset(AtEnd)`: that
+  skips the surviving backlog after an outage.
 - `Identify` reads the cluster ID and topic ID with a plain client, since a new group client would
-  join the group. `GroupMember.Identity` does the same through the member.
+  join the group. `GroupMember.Identity` asks through the member once after each assignment and
+  keeps the answer until the next (`assign` clears it).
+- `WaitForTopics` uses one client for every attempt.
 - `auth.go`: `Config.authOpts` adds `kgo.DialTLSConfig` when `Config.TLS` is set and the SASL
   mechanism (`Mechanism`, "" = SCRAM-SHA-256) when `Username` is. The shared
   `tlsfiles.Files.Load` builds the `tls.Config` from the CA, client certificate and key paths.
@@ -457,16 +463,7 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 - `Record` (`record.go`) is a message as read, with its topic, partition, offset, key and
   headers, for operation IDs, dead letters and the setup page. It isn't sent: the Inbound
   Connector sends only its value. `Record.Tombstone` marks a null value; dead letters keep the null.
-- `GroupMember.Next` polls for one record at a time (`PollRecords(ctx, 1)`) and returns a
-  `Message`, or an empty one when a rebalance is waiting.
-- `startOffset` and kgo's `ConsumeResetOffset` implement a consumer's `startFrom` for the Inbound
-  Connector: with no committed offset, and when the committed offset is no longer in the log
-  (retention, or a recreated topic), which `chooseStarts` logs as a WARN (`warnCommitGone`).
-  `newest` holds only on the group's first start: once the group has a commit on any partition of
-  the topic (`groupStarted`, which asks Kafka for the whole topic's commits when the assigned
-  partitions have none), a partition with no commit, one added since, starts at oldest (INFO log).
-  `groupLogger` drops franz-go's "were we kicked from the group?" WARN while `chooseStarts`
-  commits: kgo logs it for that first commit on every first start, though the commit succeeded. The topic is an argument everywhere (`Identify`, `ReadLast`, `NewGroupMember`), not
+- The topic is an argument everywhere (`Identify`, `ReadLast`, `NewGroupMember`), not
   part of `Config`, since one process uses several. `TopicIdentity.Internal` marks a topic Kafka
   keeps for itself. `listBounds` serves both `GroupMember` and `ReadLast`.
 - `ConnectAtStartup(ctx, cfg, topics)` wraps `WaitForTopics`: `Identify` every topic every 5
@@ -502,20 +499,19 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   second (see `deadLetter`)), logs `Streaming topic` with the consumer resolved (`Describe`), then
   `runReaders` runs each reader's `runRejoining` until ctx ends.
   When `run` fails (a fetch error kgo can't recover from, such as a deleted topic or a failed
-  authorization), `runRejoining` closes the member (leaving the group; nothing more is committed, so
-  a message that was out is read again from the last commit), logs an ERROR, waits `rejoinBackoff`
+  authorization), `runRejoining` closes the member (leaving the group, which commits the marked messages;
+  a message that was out is read again), logs an ERROR, waits `rejoinBackoff`
   (5s, doubling, at most 5m; reset after a run longer than the wait) and joins again with `join`,
   while the other readers keep running. Each reader closes its member before `runReaders` returns.
   `run` stops its `reportStatus` before returning, since `use` then swaps the member. An error from
   sending that is neither ctx's nor `runner.ErrMessageCannotBeSent` is a bug (`errSendFailed`): it
   stops every reader and `Stream` returns it, which stops the program.
-- `reader.run` loops: `Next`, then `deliver`, then `Commit`, one message at a time.
+- `reader.run` loops: `Next`, then `deliver`, then `Done`.
   - `deliver` starts one operation whose input is `ReceiveInput{Value: &text}`, or, with the
     consumer's `byteValues` (`reader.byteValues`), `ReceiveInput{ValueBytes: value}` (never nil:
     `Record.Value` is empty for a tombstone, so it is sent as `""`), with the summary
     `Kafka <topic>/<partition>/<offset>`. Without `byteValues`, a value that isn't valid UTF-8 goes
     to `deadLetter` with `errNotUTF8` instead, never sent.
-  - `Commit` uses a context that survives shutdown.
 - `reader` sends each operation through the runner's `SendToNexus` (`nexus-connector-shared/runner/sendtonexus.go`),
   which retries until it starts. There is no rate limit. It encodes each input with the client's
   data converter (codec included) and refuses one over 2 MiB less 64 KiB (leaving the receiver
@@ -533,13 +529,13 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   as `MESSAGE_TOO_LARGE`) is written again as `kafka.DeadLetterWithoutValue` (no key, value or
   headers; `dead-letter-source`, `dead-letter-value-size`, the group and the reason), with an ERROR
   naming the partition and offset. Only if Kafka refuses that too is it retried: the message is never
-  dropped, so the consumer waits, uncommitted, until the topic is fixed and the program restarted.
+  dropped, so the consumer waits, not marked done, until the topic is fixed and the program restarted.
 - `reportStatus` (`status.go`) logs, per consumer, `Waiting for messages` with the member's partitions every
   `INBOUND_STATUS_INTERVAL` (5m; 0 off) in which nothing was delivered, or `Still delivering a
   message`, waiting for its operation to start or (`deadLettering`) for the dead-letter topic.
 - The operation ID (`operationid.go`) is `kafka-<source>-<partition>-<offset>-<timestamp>` (Unix ms). `sourceKey` hashes cluster ID,
-  topic ID, topic, and group as a JSON array, which can't be ambiguous, and the identity is
-  fetched for every message. A message read again gets the same ID, so it is never delivered to
+  topic ID, topic, and group as a JSON array, which can't be ambiguous; the identity is
+  fetched once per assignment (`GroupMember.Identity`). A message read again gets the same ID, so it is never delivered to
   two operations. The timestamp gives a different message at a reused position (a topic recreated
   on brokers before 2.8, an unclean leader election) its own ID, rather than one that counts as
   delivered. The release that added it changes IDs once: a message read again across that upgrade

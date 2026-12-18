@@ -2,7 +2,7 @@
 // Slack); the runner is everything about running it as a program: reading and checking settings,
 // connecting to Temporal with payload encryption, startup checks, the startup log, the Temporal
 // worker (Outbound Connector), sending each message to Nexus (Inbound Connector), shutdown, the
-// the generated docs, and what the setup page (package setuppage) runs.
+// generated docs, and what the setup page (package setuppage) runs.
 //
 // The runner knows a connector only through the interfaces in this file. A connector repo
 // implements them in its connector package; its cmd/ programs only hand them to the runner:
@@ -27,8 +27,9 @@ import (
 )
 
 // Connector is what both kinds of connector implement. The runner calls the methods in this
-// order: ConfigureConnector, then WaitUntilExternalSystemIsReachable, then the kind's own methods,
-// then ReleaseResources.
+// order: ConfigureConnector; ListInboundNexusReceivers (Inbound Connector); the startup log,
+// Temporal and the codec check; WaitUntilExternalSystemIsReachable; RegisterNexusOperationHandlers
+// (Outbound Connector) or ReadMessagesAndSendEachToNexus (Inbound Connector); ReleaseResources.
 type Connector interface {
 	// ConfigureConnector builds the connector from its settings: values holds every variable the
 	// program's Settings declare, already parsed and checked; read each with its declaration, such
@@ -74,9 +75,11 @@ type InboundConnector interface {
 	ListInboundNexusReceivers() []InboundNexusReceiver
 
 	// ReadMessagesAndSendEachToNexus is the connector's read loop: read each message from the
-	// system, call sendToNexus with it, and acknowledge it in the system only once sendToNexus
-	// returns nil. It returns nil once ctx ends, without acknowledging a message whose send ctx
-	// ended. An error it returns stops the program: retry what can be retried inside the loop.
+	// system, call sendToNexus with it, and acknowledge it in the system once sendToNexus returns
+	// nil, or once the connector has dealt with ErrMessageCannotBeSent (see SendToNexus). It returns
+	// nil once ctx ends, without acknowledging a message whose send ctx ended. An error it returns
+	// stops the program: retry what can be retried inside the loop. sendToNexus may be called from
+	// several goroutines at once.
 	ReadMessagesAndSendEachToNexus(ctx context.Context, sendToNexus SendToNexus) error
 }
 
@@ -117,7 +120,7 @@ type InboundNexusReceiver struct {
 //   - nil once the operation started, or had already started for message.OperationID: acknowledge
 //     the message.
 //   - an error wrapping ErrMessageCannotBeSent if no retry can send it, such as an input over
-//     Temporal's payload limit: the connector decides what to do, such as writing it to a
+//     Temporal's payload limit, or one the data converter can't encode: the connector decides what to do, such as writing it to a
 //     dead-letter destination or answering the sender with an error, then acknowledges it.
 //   - ctx's error if ctx ended first: don't acknowledge the message, so it is read again.
 //   - any other error for a bug in the connector: a receiver ListInboundNexusReceivers didn't list,

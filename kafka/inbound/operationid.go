@@ -14,10 +14,10 @@ import (
 // This file is the operation IDs: the same message from the same source always gets the same ID,
 // so a redelivered message joins the operation already started rather than starting another.
 
-// source is the source key for this message's operation ID (see sourceKey). It asks Kafka for the
-// topic's identity for every message, retrying until it answers or ctx ends, so a topic deleted and
-// created again while the Inbound Connector runs gets new IDs: the new topic's offsets mean
-// different messages.
+// source is the source key for this message's operation ID (see sourceKey). The topic's identity is
+// asked for once after each assignment of partitions (GroupMember.Identity), retrying until Kafka
+// answers or ctx ends. A topic deleted and created again gets a new identity when its partitions are
+// assigned again; until then, the timestamp in each operation ID tells its messages apart.
 func (r *reader) source(ctx context.Context) (string, error) {
 	for attempt := 1; ; attempt++ {
 		id, err := r.identify(ctx)

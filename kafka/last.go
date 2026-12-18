@@ -82,3 +82,23 @@ func ReadLast(ctx context.Context, cfg Config, topic string) (rec Record, ok boo
 	}
 	return toRecord(newest), true, nil
 }
+
+// listBounds lists each partition's oldest offset and its end: the last stable offset, the end of
+// the committed records, which is all a read-committed client can read.
+func listBounds(ctx context.Context, admin *kadm.Client, topic string) (starts, ends kadm.ListedOffsets, err error) {
+	starts, err = admin.ListStartOffsets(ctx, topic)
+	if err == nil {
+		err = starts.Error()
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("list start offsets of %q: %w", topic, err)
+	}
+	ends, err = admin.ListCommittedOffsets(ctx, topic)
+	if err == nil {
+		err = ends.Error()
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("list end offsets of %q: %w", topic, err)
+	}
+	return starts, ends, nil
+}
