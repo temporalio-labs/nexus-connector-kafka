@@ -154,7 +154,7 @@ and Kafka, and checks your endpoints and topics. For the consumers, **Insert exa
 starting point. The page ends with the `export` lines to set. It only answers on localhost, and never
 saves the secrets you type.
 
-To try it against the local Kafka, run `test/kafka/scripts/configui.sh` (requires Docker).
+To try it against the local Kafka, see [Testing: try the setup page](testing.md#try-the-setup-page).
 
 ## Connecting to Kafka
 

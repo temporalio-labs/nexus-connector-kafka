@@ -162,7 +162,6 @@ const rich = (text) => {
 };
 
 function program() { return state.page.programs.find((p) => p.id === state.program); }
-function families() { return program().sections.flatMap((s) => s.families); }
 function memberName(f, inst, m) { return f.prefix + inst + m.suffix; }
 
 function load(page) {
@@ -307,7 +306,7 @@ function renderFamily(f) {
   }
   box.append(list);
   const insts = state.instances[f.prefix] || [];
-  if (!insts.length) box.append(el("p", { class: "note" }, "None set. Add one with “" + f.addButton + "” below."));
+  if (!insts.length) box.append(el("p", { class: "note" }, "None set."));
   for (const inst of insts) {
     const remove = el("button", { type: "button", class: "link" }, "Remove");
     remove.onclick = () => {
@@ -325,6 +324,9 @@ function renderFamily(f) {
     }
     box.append(block);
   }
+  const add = el("button", { type: "button" }, f.addButton);
+  add.onclick = () => openAdd(f);
+  box.append(el("div", { class: "buttons" }, add));
   return box;
 }
 
@@ -348,13 +350,7 @@ function renderFree() {
   $("free").replaceChildren(...rows);
   const add = el("button", { type: "button" }, "Add a variable");
   add.onclick = () => { state.free.push({ name: "", value: "" }); renderFree(); };
-  const buttons = [add];
-  for (const f of families()) {
-    const b = el("button", { type: "button" }, f.addButton);
-    b.onclick = () => openAdd(f);
-    buttons.push(b);
-  }
-  $("add-buttons").replaceChildren(...buttons);
+  $("add-buttons").replaceChildren(add);
 }
 
 // openAdd asks for a new instance's name, then adds a field for each of the family's variables.

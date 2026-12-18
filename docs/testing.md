@@ -143,6 +143,58 @@ each message's `dedupe-id` header:
 test/kafka/scripts/consume.sh orders
 ```
 
+## Try the setup page
+
+The [setup page](setup.md#test-your-settings) checks settings, Temporal and Kafka the way the
+programs do. To try it against the local Kafka, you need Temporal and the endpoints from the demo.
+If you ran the demo above, skip to the last step: everything else is in place.
+
+1. Start Temporal as in [step 1](#1-start-temporal-terminal-1).
+2. Create the endpoints. The Outbound Connector's check looks for an endpoint that targets
+   `connectors` and `nexus-connector-kafka`, and the Inbound Connector's checks look for each
+   consumer's endpoint:
+
+   ```bash
+   temporal operator nexus endpoint create \
+     --name kafka-outbound-endpoint \
+     --target-namespace connectors \
+     --target-task-queue nexus-connector-kafka \
+     --description-file ./endpoint-description.md
+   temporal operator nexus endpoint create \
+     --name kafka-receiver-endpoint \
+     --target-namespace kafka-test \
+     --target-task-queue kafka-receiver
+   temporal operator nexus endpoint create \
+     --name kafka-orders-receiver-endpoint \
+     --target-namespace kafka-test \
+     --target-task-queue kafka-receiver
+   ```
+
+3. Run the page:
+
+   ```bash
+   test/kafka/scripts/configui.sh
+   ```
+
+   It starts Kafka and seeds it (as in [step 2](#2-start-kafka-and-seed-it-terminal-2); running it
+   again adds the seed messages again), writes one more message to `customers`, and runs
+   `make configui` with `test/kafka/.env`'s settings, `TEMPORAL_NAMESPACE=connectors` and
+   `NEXUS_TASK_QUEUE=nexus-connector-kafka` filled in.
+
+Open <http://localhost:8090>, choose the Inbound Connector or the Outbound Connector, and choose
+**Test**. Among its checks, it reads the last message the script wrote to `customers`. To see a
+check fail, delete an endpoint, or stop Kafka (`docker compose -f test/kafka/docker-compose.yml
+stop`), and test again.
+
+Ctrl-C stops the page, but the local Kafka keeps running. To stop it:
+
+```bash
+docker compose -f test/kafka/docker-compose.yml down -v   # stops it and deletes its topics and data
+docker compose -f test/kafka/docker-compose.yml stop      # or: just stops it, keeps the data
+```
+
+[Tear down](#tear-down) also removes the endpoints.
+
 ## Run it encrypted
 
 See [Encryption: try it in the demo](encryption.md#try-it-in-the-demo).
