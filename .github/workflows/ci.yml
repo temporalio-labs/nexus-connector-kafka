@@ -45,7 +45,7 @@ jobs:
       - name: Run workflowcheck
         run: go vet -vettool=$(go env GOPATH)/bin/workflowcheck ./...
 
-      # The end-to-end and built-in tests (connector/, kafka/inbound, kafka/outbound, cmd/configui) run a dev server with the temporal CLI.
+      # The end-to-end and built-in tests (kafka/inbound, kafka/outbound, cmd/configui) run a dev server with the temporal CLI.
       - name: Install the Temporal CLI
         env:
           TEMPORAL_CLI_VERSION: 1.10.2

@@ -242,7 +242,7 @@ them.
 }
 ```
 
-The fields (generated from `setup/consumers.go` with `make docs`):
+The fields (generated from `config/consumers.go` with `make docs`):
 
 <!-- consumers:start -->
 | Field | In `defaults` | Default | Meaning |
@@ -262,7 +262,7 @@ The fields (generated from `setup/consumers.go` with `make docs`):
 ## Environment variables
 
 Set these where each program runs. The [setup page](#test-your-settings) shows the same lists and
-tests your values. The tables are generated from `setup/settings.go` and `setup/kafka.go` with
+tests your values. The tables are generated from `config/settings.go` and `config/kafka.go` with
 `make docs`: change a variable there, not here.
 
 <!-- settings:start -->

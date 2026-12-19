@@ -24,10 +24,16 @@ Connector and the Outbound Connector.
 | `cmd/outbound` | Let workflows write to Kafka. | Serves `KafkaService.write` as a Nexus operation behind a Nexus endpoint. Workflows call it, naming a topic on its allowlist (`KAFKA_TOPICS`): from Go with the calling plugin (`kafkacaller`), or from any language through Nexus directly. |
 
 Both programs are run by the shared runner (`nexus-connector-shared/runner`): each `cmd/` main only
-calls `runner.RunOutboundConnector(connector.OutboundProgram)` or
-`runner.RunInboundConnector(connector.InboundProgram)`. The Kafka code is the `connector` package
-(the runner's interface), `kafka/`, `kafka/outbound` (the Nexus service) and `kafka/inbound` (the
-read loop).
+calls `runner.RunOutboundConnector(outbound.Connector)` or
+`runner.RunInboundConnector(inbound.Connector)`. The code:
+
+| Folder | What it is |
+|---|---|
+| `config/` | Every environment variable the connector reads, and the checks across them. |
+| `kafka/` | The Kafka client code both programs use: connecting, writing, consumer groups, dead letters, the setup page's Kafka checks. |
+| `kafka/outbound/` | The Outbound Connector: the steps the runner takes to run it (`runnersteps.go`) and the KafkaService Nexus service. |
+| `kafka/outbound/kafkacaller/` | The calling plugin, for callers' Go workers. |
+| `kafka/inbound/` | The Inbound Connector: the steps the runner takes to run it (`runnersteps.go`) and the read loop. |
 
 Choose by the user's need. To consume a topic, use the Inbound Connector: the Outbound Connector
 only writes. To write to Kafka, use the Outbound Connector. They can run side by side on the same
@@ -351,17 +357,17 @@ programs; it shows each variable with its help and default, secrets only as set 
 - **Temporal**: connects as the program would and checks the namespace exists. For the Outbound
   Connector, that an endpoint targets the namespace and `NEXUS_TASK_QUEUE` (it shows the create
   command if not).
-- **Connector**: the connector's own methods, in the order the program runs them: the Kafka rules
+- **Connector**: the connector's own steps, in the order the program runs them: the Kafka checks
   and (Inbound Connector) the consumers (`VerifyConfigurationValues`), `ConfigureConnector`, the
   payload codec, that each consumer's endpoint exists (Inbound Connector), then
   `WaitUntilExternalSystemIsReachable` (Kafka has every topic; at most 20 seconds, after which the
   page's own log has each attempt's error), then `RunSetupPageTest`
-  (`connector/setuppage.go`): for the Outbound Connector, each topic in `KAFKA_TOPICS`
+  (`setuppage.go` in `kafka/outbound` and `kafka/inbound`, through `kafka/setuppage.go`): for the Outbound Connector, each topic in `KAFKA_TOPICS`
   (`kafka.Identify`, then `kafka.ReadLast`: the topic's last message, no consumer group, nothing
   committed); for the Inbound Connector, every consumer resolved, then each consumer's topic as
   above and its dead-letter topic.
 
-`INBOUND_CONFIG` is a text area with **Insert example** (`setup.ConsumersExample`) and a link to
+`INBOUND_CONFIG` is a text area with **Insert example** (`config.ConsumersExample`) and a link to
 docs/setup.md#inbound-consumers.
 
 It changes no environment; it lists the `export` lines to set where the program runs.
@@ -395,23 +401,24 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 - The contract is `clients/kafka.nexusrpc.yaml`. After editing it, run `make generate` and commit
   `clients/`; never edit generated code by hand. Optional fields become pointers. nexgen
   only accepts object inputs, which is why `receive` takes `ReceiveInput{value}`, not a bare string.
-- `kafka/` has no Temporal imports; keep it that way. It returns sentinel errors
-  (`ErrRejected`) that the Outbound Connector maps to a Nexus handler error. Both programs share it.
+- `kafka/` returns Temporal's own errors directly: `Writer.Write` returns a Nexus handler error
+  (`kafka/errors.go`), which the write operation returns as is and the dead-letter code checks with
+  `Retryable`. Nothing maps errors. Both programs share it.
 - **A new environment variable goes in the settings file only**: a `settings.Define` with its
-  help, default, required and check, in `setup.InboundSection` or `setup.OutboundSection` in
-  `setup/settings.go`, or, for a Kafka variable both programs read, in `setup.KafkaSection` in
-  `setup/kafka.go`; `connector/settings.go` lists the sections in each program. Read it with
-  `.From(values)` in `ConfigureConnector` (`connector/inbound.go`, `connector/outbound.go`), or in
-  `setup.Kafka`. `NEXUS_TASK_QUEUE`, logging and the Temporal section belong to the runner, not this
+  help, default, required and check, in `config.InboundSection` or `config.OutboundSection` in
+  `config/settings.go`, or, for a Kafka variable both programs read, in `config.KafkaSection` in
+  `config/kafka.go`; each `runnersteps.go`'s `Connector` lists the sections its program reads. Read it with
+  `.From(values)` in `ConfigureConnector` (`runnersteps.go` in `kafka/inbound` and `kafka/outbound`), or in
+  `config.Kafka`. `NEXUS_TASK_QUEUE`, logging and the Temporal section belong to the runner, not this
   repo. Use the shared parse functions (`settings.Text`, `settings.PositiveInt`, `settings.Minutes`,
-  ...) where one fits. Then run `make docs`; a test fails while docs/setup.md is stale. A rule
-  between variables, such as "`INBOUND_CONFIG` or `INBOUND_CONFIG_FILE`, not both", goes in
-  `setup.KafkaRules` or `setup.InboundRules`, which each program's `VerifyConfigurationValues` runs
-  once every variable is valid. The runner's startup log shows every variable by itself, the
+  ...) where one fits. Then run `make docs`; a test fails while docs/setup.md is stale. A check
+  across variables, such as "`INBOUND_CONFIG` or `INBOUND_CONFIG_FILE`, not both", goes in
+  `config.KafkaChecks` or `config.InboundChecks`, which each program's `VerifyConfigurationValues`
+  (`settings.RunChecks`) runs once every variable is valid. The runner's startup log shows every variable by itself, the
   password only as set.
-- **A new per-consumer setting of the Inbound Connector goes in `setup.ConsumerFields`** (`setup/consumers.go`):
-  name, help, default and parse, a field on `setup.Consumer`, the built-in default in `builtIn`, the
-  example (`ConsumersExample`: in `defaults` and the second consumer), any rule in `consumerRules`,
+- **A new per-consumer setting of the Inbound Connector goes in `config.ConsumerFields`** (`config/consumers.go`):
+  name, help, default and parse, a field on `config.Consumer`, the built-in default in `builtIn`, the
+  example (`ConsumersExample`: in `defaults` and the second consumer), any rule in `consumerChecks`,
   `inbound.Describe` (`kafka/inbound/stream.go`: the `Streaming topic` log line and the setup page)
   and `make docs` (the consumers table between `consumers:start` and `consumers:end`). Never read
   the environment directly (`os.Getenv`, `os.LookupEnv`, `os.Environ`, ...): only
@@ -449,9 +456,9 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 - `auth.go`: `Config.authOpts` adds `kgo.DialTLSConfig` when `Config.TLS` is set and the SASL
   mechanism (`Mechanism`, "" = SCRAM-SHA-256) when `Username` is. The shared
   `tlsfiles.Files.Load` builds the `tls.Config` from the CA, client certificate and key paths.
-  `setup/kafka.go` reads the variables;
-  `KafkaRules` (in both programs' `Rules`) checks them together and that the files load, and
-  `setup.Kafka` returns an error since it reads the files. Tests use kfake's `EnableSASL`,
+  `config/kafka.go` reads the variables;
+  `KafkaChecks` (in both programs' checks) checks them together and that the files load, and
+  `config.Kafka` returns an error since it reads the files. Tests use kfake's `EnableSASL`,
   `Superuser` and `TLS` with certificates from the shared `test/testcerts`.
 - `clientOpts` gives every kgo client `kgo.WithLogger(clientLogger)` (`kafka/logger.go`): franz-go
   logs nothing without one, so connection, login and group errors after startup were invisible.
@@ -470,32 +477,29 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   seconds, 10 seconds per attempt, a WARN per failed attempt naming the missing topics, INFO once
   all are there. An internal topic ends it at once with `ErrInternalTopic`. Both programs call it after the startup report and before
   dialing Temporal, because kgo connects lazily and would otherwise wait silently.
-
-**`connector/`** (what the runner runs; see `nexus-connector-shared/runner/runner.go` for the interface)
-- `settings.go`: `OutboundProgram` and `InboundProgram`, each the program's sections from `setup`
-  and a `VerifyConfigurationValues` that runs the Kafka rules (and the consumers' rule), and
-  `SetupPageTitle`.
-- `outbound.go`, `Outbound`: `ConfigureConnector` reads `setup.Kafka` and `KAFKA_TOPICS` and
-  opens an `outbound.Server` (the `kafka.Writer`, which connects on first use, and the failure
-  report); `WaitUntilExternalSystemIsReachable` is `kafka.ConnectAtStartup` for `KAFKA_TOPICS`;
-  `RegisterNexusOperationHandlers` registers the KafkaService Nexus service; `ReleaseResources`
-  closes the server. The runner does the rest: loads and checks every variable, writes the startup
-  log, connects to Temporal, waits on the codec and Kafka, creates the worker on
-  `NEXUS_TASK_QUEUE`, registers, runs, and releases after the worker stops (25 s to finish).
-- `inbound.go`, `Inbound`: `ConfigureConnector` reads `setup.Kafka`, the consumers
-  (`setup.LoadConsumers`) and `INBOUND_STATUS_INTERVAL`, and opens the shared dead-letter `Writer`
-  if any consumer writes dead letters; `ListInboundNexusReceivers` is each consumer's endpoint,
-  service, operation and `operationTimeout` (`inbound.Receiver`); `WaitUntilExternalSystemIsReachable`
-  is `kafka.ConnectAtStartup` for every consumer's topic and dead-letter topic;
-  `ReadMessagesAndSendEachToNexus` is `inbound.Stream`; `ReleaseResources` closes the writer.
-- `setuppage.go`: `RunSetupPageTest` for each (the setup page's Kafka checks).
-- `connector_test.go`: the shared built-in tests (`connectortest`) against kfake and a dev server.
+- `errors.go`: `Writer.Write`'s errors (`writeError`): a record Kafka refused for good (`final`)
+  is a non-retryable `INTERNAL` handler error, anything else a retryable `UNAVAILABLE` one, each
+  with an `ApplicationError` cause of one of `kafkacaller.ErrorType*` and a `WriteError` detail
+  (Kafka's code from the `*kerr.Error`). The Go error is never the cause, since Temporal would type
+  each wrapped layer with its Go type name. A write whose deadline passed says Kafka didn't
+  acknowledge in time.
+- `setuppage.go`: the setup page's Kafka checks both programs use: `CheckTopic` (`Identify`, then
+  `ReadLast`) and `CheckDeadLetterTopic`.
 
 **`kafka/inbound/`**
+- `runnersteps.go`: `Connector` (the program: its sections from `config`, and
+  `settings.RunChecks(config.InboundChecks...)`) and the steps the runner takes, in order:
+  `ConfigureConnector` reads `config.Kafka`, the consumers (`config.LoadConsumers`) and
+  `INBOUND_STATUS_INTERVAL`, and opens the shared dead-letter `Writer` if any consumer writes dead
+  letters; `ListInboundNexusReceivers` (`Receiver`); `WaitUntilExternalSystemIsReachable` is
+  `kafka.ConnectAtStartup` for every consumer's topic and dead-letter topic;
+  `ReadMessagesAndSendEachToNexus` is `Stream`; `ReleaseResources` closes the writer.
+  `setuppage.go` is its `RunSetupPageTest`; `connector_test.go` the shared built-in tests
+  (`connectortest`) against kfake and a dev server.
 - `Stream` builds one `reader` per consumer (`newReader`: its own `GroupMember`, a send function
   that is the runner's `SendToNexus` with the consumer's receiver, and logger `With("topic", ...)`;
   the one dead-letter `Writer`: the broker judges each dead letter against the dead-letter topic's
-  `max.message.bytes`, after compression, and a refusal comes back as `ErrRejected` within about a
+  `max.message.bytes`, after compression, and a refusal comes back as a non-retryable handler error within about a
   second (see `deadLetter`)), logs `Streaming topic` with the consumer resolved (`Describe`), then
   `runReaders` runs each reader's `runRejoining` until ctx ends.
   When `run` fails (a fetch error kgo can't recover from, such as a deleted topic or a failed
@@ -525,8 +529,8 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   a large enough input (the runner's `refusedAsTooLarge`), or that the runner refuses first as too large. Throttling and quotas (`ResourceExhausted` with a
   cause) are retried. Every other error retries forever, so an outage stalls
   the stream instead of draining it into dead letters. A consumer's `deleteDeadLetters`
-  makes `deadLetter` log and skip instead. A dead letter Kafka refuses for good (`ErrRejected`, such
-  as `MESSAGE_TOO_LARGE`) is written again as `kafka.DeadLetterWithoutValue` (no key, value or
+  makes `deadLetter` log and skip instead. A dead letter Kafka refuses for good (a non-retryable handler error,
+  `refusedForGood`, such as `MESSAGE_TOO_LARGE`) is written again as `kafka.DeadLetterWithoutValue` (no key, value or
   headers; `dead-letter-source`, `dead-letter-value-size`, the group and the reason), with an ERROR
   naming the partition and offset. Only if Kafka refuses that too is it retried: the message is never
   dropped, so the consumer waits, not marked done, until the topic is fixed and the program restarted.
@@ -542,12 +546,19 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   may be delivered twice.
 
 **`kafka/outbound/`**
-- `Server` (`server.go`) is what `connector.Outbound` serves: `NewServer` opens the `kafka.Writer`
+- `runnersteps.go`: `Connector` (the program: its sections from `config`, and
+  `settings.RunChecks(config.KafkaChecks...)`) and the steps the runner takes, in order:
+  `ConfigureConnector` reads `config.Kafka` and `KAFKA_TOPICS` and opens a `Server`;
+  `WaitUntilExternalSystemIsReachable` is `kafka.ConnectAtStartup` for `KAFKA_TOPICS`;
+  `RegisterNexusOperationHandlers` registers the KafkaService Nexus service; `ReleaseResources`
+  closes the server. `setuppage.go` is its `RunSetupPageTest`; `connector_test.go` the shared
+  built-in tests.
+- `Server` (`server.go`): `NewServer` opens the `kafka.Writer`
   and starts the failure report; `Service` is the KafkaService Nexus service (`newService`);
   `Close` stops both.
 - One process serves the topics in `KAFKA_TOPICS` behind one endpoint. `topicWriter` holds them as
-  a set; `write` refuses any other topic with `topicNotAllowed` before sending anything, which
-  `handlerError` maps to `BAD_REQUEST`. Its message never lists the allowed topics.
+  a set; `write` refuses any other topic with `topicNotAllowed` (`BAD_REQUEST`) before sending
+  anything. Its message never lists the allowed topics.
 - `write` is a synchronous Nexus operation (`nexus.NewSyncOperation` in `service.go`), with no
   activity or workflow. One worker on `NEXUS_TASK_QUEUE` (made by the runner) serves the Nexus
   service; nothing is registered as an activity. It writes with a deadline `replyMargin` (1 second) before the Nexus
@@ -556,8 +567,8 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   `dedupe-id: kafka-write-<Nexus request ID>`, and returns the record as written, whose partition
   and offset only the log uses: the caller gets an empty `WriteOutput`.
   The caller's server stores the request ID with the operation, so it is the same on every attempt.
-- `kafka.Writer.Write` writes one record, once; its error wraps `ErrRejected` when kgo marks it not
-  retriable, except `retryableAnyway` (`UNKNOWN_SERVER_ERROR` and the idempotent producer's
+- `kafka.Writer.Write` writes one record, once; its error is non-retryable when kgo marks Kafka's
+  not retriable, except `retryableAnyway` (`UNKNOWN_SERVER_ERROR` and the idempotent producer's
   sequence and epoch errors), which a later attempt can pass. `NewWriter` sets kgo's:
   - `MetadataMinAge` to 250ms: after a retryable error kgo refreshes metadata and checks the
     context only then, and at its 5-second default a write overran its deadline and the Nexus
@@ -575,7 +586,7 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
     keyless ones go to the partitions in turn. kgo's default (uniform bytes, 64 KiB) kept every
     one-at-a-time write on one partition.
 - `newService` (`service.go`) takes the input as a `converter.RawValue` and `decodeInput` decodes
-  it, so bad input is a `badInput` (`BAD_REQUEST`) naming each field's problem (the generated
+  it, so bad input is an `invalidInput` (`BAD_REQUEST`) naming each field's problem (the generated
   decoder's violations), not the SDK's bare `cannot deserialize operation input`. It also requires
   exactly one of `value` and `valueBytes`, which the contract can't (nexgen 0.2.13 refuses a
   `oneOf` of `required` lists beside `properties`); a decoded empty `valueBytes` is empty bytes,
@@ -585,38 +596,35 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
   `failureReportInterval` (1 minute), the first at once, the rest by `flush`, which `run` calls
   every second until `Close`. Tests set its `now`. The SDK itself also logs each handler error at
   ERROR (`Handler returned error while processing Nexus task`), through the worker's logger.
-- `handlerError` (`errors.go`) maps `topicNotAllowed` and `badInput` to `BAD_REQUEST`, `kafka.ErrRejected` to a
-  non-retryable `INTERNAL` handler error, and anything else to a retryable `UNAVAILABLE` one. Each
-  has an `ApplicationError` cause with one of `kafkacaller.ErrorType*` and a `WriteError` detail (Kafka's code from
-  the wrapped `*kerr.Error`); the Go error itself is never the cause, since Temporal would type each
-  wrapped layer with its Go type name. The caller's server retries the `UNAVAILABLE` one until the
-  caller's operation times out.
+- `errors.go`: the operation's own errors, `topicNotAllowed` and `invalidInput`, both
+  `BAD_REQUEST` with an `ApplicationError` cause and a `WriteError` detail, as `kafka/errors.go`'s.
+  Every error the operation returns is a handler error; the caller's server retries the
+  `UNAVAILABLE` ones until the caller's operation times out.
 - `kafka/outbound/kafkacaller` is the calling plugin, for callers' Go workers. `Plugin(endpoint)`
   is `callplugin.New("KafkaService", endpoint)` (it panics on an empty endpoint); `Write(ctx,
   kafkaapi.WriteInput, workflow.NexusOperationOptions)` reads the endpoint with
   `callplugin.Endpoint` and calls `write` through the generated client, returning `WriteOutput`.
   It imports neither `kafka/outbound` nor franz-go.
 
-**`setup/`**
-- `setup/settings.go` declares `InboundSection` (the consumers and `INBOUND_STATUS_INTERVAL`),
-  `OutboundSection` (`KAFKA_TOPICS`), `NetworkSection` (the proxy) and `InboundRules` (the
-  consumers' rule, then `KafkaRules`). The runner adds `NEXUS_TASK_QUEUE`, logging and Temporal.
-  `setup/topics.go` is `KAFKA_TOPICS` and `CheckTopicName`. `setup/consumers.go` is the consumers:
+**`config/`**
+- `config/settings.go` declares `InboundSection` (the consumers and `INBOUND_STATUS_INTERVAL`),
+  `OutboundSection` (`KAFKA_TOPICS`), `NetworkSection` (the proxy) and `InboundChecks` (the
+  consumers' check, then `KafkaChecks`), and `SetupPageTitle`. The runner adds `NEXUS_TASK_QUEUE`, logging and Temporal.
+  `config/topics.go` is `KAFKA_TOPICS` and `CheckTopicName`. `config/consumers.go` is the consumers:
   `ConsumerFields` (one table for parsing, docs and example), `ParseConsumers` (strict JSON, every problem
-  at once, `consumers[i] (topic)` labels, line and column for syntax errors), `consumerRules`,
+  at once, `consumers[i] (topic)` labels, line and column for syntax errors), `consumerChecks`,
   `LoadConsumers` (`INBOUND_CONFIG` or the file `INBOUND_CONFIG_FILE` names; a file, not the
   environment), `Topics`, `ConsumersMarkdown` and `ConsumersExample`. The
-  Kafka section is `KafkaSection` (`setup/kafka.go`), shared by both, with `KafkaRules` and
-  `LoadKafka` (the Kafka variables alone, rules included). They live in a package of their own
-  because both programs share the Kafka section, and `kafka/` has no Temporal imports.
+  Kafka section is `KafkaSection` (`config/kafka.go`), shared by both, with `KafkaChecks` and
+  `LoadKafka` (the Kafka variables alone, checks included).
 
 **`nexus-connector-shared/`** (the same in every Go connector repo; its README lists the packages)
-- `runner`: the interface the `connector` package implements, and each program's whole `main`
+- `runner`: the interface `runnersteps.go` in `kafka/outbound` and `kafka/inbound` implements, and each program's whole `main`
   (`RunOutboundConnector`, `RunInboundConnector`): settings, the startup log (written before
   connecting to Temporal, even when the program can't start), Temporal, the payload codec,
   `WaitUntilExternalSystemIsReachable`, the worker or the read loop, `SendToNexus`, shutdown.
   `runner/setuppage` is the setup page's view of the programs.
-- `connectortest`: the built-in tests `connector/connector_test.go` runs.
+- `connectortest`: the built-in tests each `connector_test.go` in `kafka/outbound` and `kafka/inbound` runs.
 - `callplugin`: the calling plugin, a worker plugin whose interceptor puts a service's endpoint in
   each workflow's and activity's context; `Endpoint` and `ActivityEndpoint` read it back.
 - `deadline`: a call's time limit, for Outbound Connectors whose calls run as standalone
@@ -633,9 +641,9 @@ Needs Go SDK v1.50 or later (the standalone Nexus client).
 
 **`cmd/configui`**
 - The setup page, never imported by either program. The page is `nexus-connector-shared/configui`,
-  and `runner/setuppage` builds its programs from `connector.OutboundProgram` and
-  `connector.InboundProgram`, so it checks and tests through the same connector methods the
-  programs run; the Kafka checks are the connector's `RunSetupPageTest` (`connector/setuppage.go`).
+  and `runner/setuppage` builds its programs from `outbound.Connector` and `inbound.Connector`, so
+  it checks and tests through the same steps the programs run; the Kafka checks are each program's
+  `RunSetupPageTest` (`setuppage.go`).
   A test runs against a `settings.Map` built from the process's environment with the page's values
   in place of every variable the program owns; nothing calls `os.Setenv`.
 - `GET /api/settings`: the programs and the environment's values. Secrets are sent only as set or

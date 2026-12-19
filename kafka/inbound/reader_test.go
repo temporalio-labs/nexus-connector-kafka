@@ -14,11 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
 	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
+	"github.com/temporalio/nexus-connector-kafka/config"
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/runner"
-	"github.com/temporalio/nexus-connector-kafka/setup"
 	"github.com/temporalio/nexus-connector-kafka/test/testenv"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -488,7 +489,7 @@ func TestInbound_ByteValuesSendsTheBytes(t *testing.T) {
 // newReader gives the reader its consumer's byteValues and deleteDeadLetters.
 func TestNewReader_ConsumerSettings(t *testing.T) {
 	cfg := Config{Kafka: testenv.Kafka(t)}
-	for _, c := range []setup.Consumer{
+	for _, c := range []config.Consumer{
 		{Topic: testenv.Topic, Group: "g1", StartFrom: kafka.StartFromOldest, DeadLetterTopic: testenv.DeadLetterTopic},
 		{Topic: testenv.Topic, Group: "g2", StartFrom: kafka.StartFromOldest, DeleteDeadLetters: true, ByteValues: true},
 	} {
@@ -800,7 +801,9 @@ func (w *refusingWriter) Write(_ context.Context, rec *kgo.Record) error {
 	defer w.mu.Unlock()
 	w.tries++
 	if w.refuse(rec) {
-		return fmt.Errorf("%w: MESSAGE_TOO_LARGE", kafka.ErrRejected)
+		// What kafka.Writer.Write returns when Kafka refuses a record for good.
+		return &nexus.HandlerError{Type: nexus.HandlerErrorTypeInternal, Message: "kafka rejected the write: MESSAGE_TOO_LARGE",
+			RetryBehavior: nexus.HandlerErrorRetryBehaviorNonRetryable}
 	}
 	w.written = append(w.written, rec)
 	return nil
@@ -957,7 +960,7 @@ func TestRunReaders_BugInSendingStopsEveryConsumer(t *testing.T) {
 }
 
 func TestDescribe(t *testing.T) {
-	c := setup.Consumer{Topic: "orders", Endpoint: "ep", Service: "S", Operation: "op", Group: "g",
+	c := config.Consumer{Topic: "orders", Endpoint: "ep", Service: "S", Operation: "op", Group: "g",
 		StartFrom: kafka.StartFromOldest, OperationTimeout: time.Hour, DeleteDeadLetters: true}
 	require.Equal(t, `topic "orders" to endpoint "ep" (S/op), group "g", start from oldest, one operation per message `+
 		`(input: {"value": ...}, the message's value as a string), operations allowed 1h0m0s, dead letters deleted`, Describe(c))

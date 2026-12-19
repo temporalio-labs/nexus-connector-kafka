@@ -1,5 +1,5 @@
-// Package outbound is the Kafka connector's Nexus service, KafkaService, which the Outbound
-// Connector (the connector package's Outbound) serves. Its one operation, write, writes one
+// Package outbound is the Outbound Connector: the steps the runner takes to run it
+// (runnersteps.go) and its Nexus service, KafkaService. Its one operation, write, writes one
 // message to the topic the write names, if KAFKA_TOPICS lists it. Each call is a synchronous Nexus
 // operation, with no activity. To consume a topic, use the Inbound Connector.
 //

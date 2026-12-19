@@ -1,8 +1,8 @@
-// Package inbound is the Inbound Connector's read loop (the connector package's Inbound runs it):
-// for each consumer, it joins a Kafka consumer group and sends each message to the consumer's
-// Nexus receiver, in order, marking a message for commit only once it is sent or in the
-// dead-letter topic. The runner starts each operation (runner.SendToNexus): this package is only
-// about Kafka.
+// Package inbound is the Inbound Connector: the steps the runner takes to run it (runnersteps.go)
+// and its read loop. For each consumer, it joins a Kafka consumer group and sends each message to
+// the consumer's Nexus receiver, in order, marking a message for commit only once it is sent or in
+// the dead-letter topic. The runner starts each operation (runner.SendToNexus): this package is
+// only about Kafka.
 package inbound
 
 import (
@@ -14,16 +14,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/temporalio/nexus-connector-kafka/config"
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/runner"
-	"github.com/temporalio/nexus-connector-kafka/setup"
 )
 
 // Send sends one message to a consumer's receiver: runner.SendToNexus with the receiver filled in.
 type Send func(ctx context.Context, m runner.MessageForNexus) error
 
 // Receiver is the Nexus operation consumer's messages go to.
-func Receiver(consumer setup.Consumer) runner.InboundNexusReceiver {
+func Receiver(consumer config.Consumer) runner.InboundNexusReceiver {
 	return runner.InboundNexusReceiver{
 		Endpoint:         consumer.Endpoint,
 		Service:          consumer.Service,
@@ -35,7 +35,7 @@ func Receiver(consumer setup.Consumer) runner.InboundNexusReceiver {
 // Config is what Stream needs besides the consumers' receivers.
 type Config struct {
 	Kafka     kafka.Config
-	Consumers []setup.Consumer
+	Consumers []config.Consumer
 	// StatusInterval is how long a consumer goes without delivering before it logs a status line,
 	// and how often after; 0 for never.
 	StatusInterval time.Duration
@@ -44,8 +44,8 @@ type Config struct {
 }
 
 // NeedsDeadLetterWriter reports whether any consumer writes dead letters to a topic.
-func NeedsDeadLetterWriter(consumers []setup.Consumer) bool {
-	return slices.ContainsFunc(consumers, func(c setup.Consumer) bool { return !c.DeleteDeadLetters })
+func NeedsDeadLetterWriter(consumers []config.Consumer) bool {
+	return slices.ContainsFunc(consumers, func(c config.Consumer) bool { return !c.DeleteDeadLetters })
 }
 
 // Stream joins every consumer's group and streams its topic until ctx ends, sending each message
@@ -72,7 +72,7 @@ func Stream(ctx context.Context, cfg Config, sendToNexus runner.SendToNexus) err
 }
 
 // newReader joins the consumer's Kafka consumer group and returns a reader for it.
-func newReader(cfg Config, consumer setup.Consumer, send Send, logger *slog.Logger) (*reader, error) {
+func newReader(cfg Config, consumer config.Consumer, send Send, logger *slog.Logger) (*reader, error) {
 	join := func() (*kafka.GroupMember, error) {
 		return kafka.NewGroupMember(cfg.Kafka, consumer.Topic, consumer.Group, consumer.StartFrom)
 	}
@@ -131,7 +131,7 @@ func backoff(attempt int) time.Duration {
 }
 
 // Describe is consumer, resolved, in one line, for the log and the setup page.
-func Describe(c setup.Consumer) string {
+func Describe(c config.Consumer) string {
 	deadLetters := fmt.Sprintf("dead letters to %q", c.DeadLetterTopic)
 	if c.DeleteDeadLetters {
 		deadLetters = "dead letters deleted"

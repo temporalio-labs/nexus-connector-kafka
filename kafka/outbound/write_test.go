@@ -2,8 +2,6 @@ package outbound
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -146,14 +144,15 @@ func requireWritten(t *testing.T, cfg kafka.Config, want ...string) {
 func TestWrite_UnknownServerErrorIsRetryable(t *testing.T) {
 	w, cfg, refused := refusing(t, kerr.UnknownServerError)
 	_, err := writeValue(t, w, "req", "m", 8*time.Second)
-	require.ErrorIs(t, err, kerr.UnknownServerError)
 	require.Equal(t, 1, refused(), "one try per attempt")
 	requireWritten(t, cfg)
 
-	he := handlerError(testTopic, err)
+	var he *nexus.HandlerError
+	require.ErrorAs(t, err, &he)
 	require.Equal(t, nexus.HandlerErrorTypeUnavailable, he.Type)
 	require.True(t, he.Retryable())
-	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "UNKNOWN_SERVER_ERROR"})
+	require.Contains(t, he.Message, "UNKNOWN_SERVER_ERROR")
+	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testenv.Topic, KafkaError: "UNKNOWN_SERVER_ERROR"})
 }
 
 // A retriable error Kafka keeps giving, NOT_ENOUGH_REPLICAS, is named to the caller, in the
@@ -163,10 +162,11 @@ func TestWrite_PersistentRetriableErrorIsNamed(t *testing.T) {
 	w, _, _ := refusing(t, kerr.NotEnoughReplicas)
 	took, err := writeValue(t, w, "req", "m", 9*time.Second)
 	require.Less(t, took, 9*time.Second)
-	he := handlerError(testTopic, err)
+	var he *nexus.HandlerError
+	require.ErrorAs(t, err, &he)
 	require.True(t, he.Retryable())
 	require.Contains(t, he.Message, "NOT_ENOUGH_REPLICAS")
-	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "NOT_ENOUGH_REPLICAS"})
+	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testenv.Topic, KafkaError: "NOT_ENOUGH_REPLICAS"})
 }
 
 // testTopic is the topic the handler error tests name.
@@ -185,33 +185,6 @@ func requireWriteError(t *testing.T, err error, errType string, nonRetryable boo
 	require.Equal(t, want, got)
 }
 
-// Every handler error is one of Temporal's own types, with an untyped ApplicationError cause that
-// always has a WriteError detail: a refused write is a final INTERNAL one; anything else is a
-// retryable UNAVAILABLE one, which the caller's server retries, with no Go error types leaking
-// into its cause.
-func TestHandlerError(t *testing.T) {
-	rejected := fmt.Errorf("%w: %w", kafka.ErrRejected, kerr.MessageTooLarge)
-	var he *nexus.HandlerError
-	require.ErrorAs(t, handlerError(testTopic, rejected), &he)
-	require.Equal(t, nexus.HandlerErrorTypeInternal, he.Type)
-	require.False(t, he.Retryable())
-	require.Contains(t, he.Message, "MESSAGE_TOO_LARGE")
-	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaRejected, true, kafkaapi.WriteError{Topic: testTopic, KafkaError: "MESSAGE_TOO_LARGE"})
-
-	transient := fmt.Errorf("write: %w", errors.New("REQUEST_TIMED_OUT"))
-	require.ErrorAs(t, handlerError(testTopic, transient), &he)
-	require.True(t, he.Retryable())
-	require.Equal(t, nexus.HandlerErrorTypeUnavailable, he.Type)
-	require.Equal(t, "write: REQUEST_TIMED_OUT", he.Message)
-	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testTopic})
-	require.NotErrorIs(t, he, transient, "the Go error isn't carried as a cause")
-
-	retriable := fmt.Errorf("write: %w", kerr.NotLeaderForPartition)
-	require.ErrorAs(t, handlerError(testTopic, retriable), &he)
-	require.True(t, he.Retryable())
-	requireWriteError(t, he, kafkacaller.ErrorTypeKafkaUnavailable, false, kafkaapi.WriteError{Topic: testTopic, KafkaError: "NOT_LEADER_FOR_PARTITION"})
-}
-
 // A write to a topic not on the list is a bad request, refused before anything is sent to Kafka, and its message
 // never shows the topics that are allowed.
 func TestWrite_TopicNotAllowed(t *testing.T) {
@@ -225,7 +198,7 @@ func TestWrite_TopicNotAllowed(t *testing.T) {
 	require.Error(t, err)
 
 	var he *nexus.HandlerError
-	require.ErrorAs(t, handlerError("payroll", err), &he)
+	require.ErrorAs(t, err, &he)
 	require.Equal(t, nexus.HandlerErrorTypeBadRequest, he.Type)
 	require.False(t, he.Retryable())
 	var appErr *temporal.ApplicationError
@@ -249,9 +222,10 @@ func TestWrite_TopicNotAllowedIsClipped(t *testing.T) {
 	_, err = w.write(ctx, "req", kafkaapi.WriteInput{Topic: huge, Value: new("a")})
 	require.Error(t, err)
 
-	he := handlerError(huge, err)
+	var he *nexus.HandlerError
+	require.ErrorAs(t, err, &he)
 	var buf strings.Builder
-	newFailureReport(slog.New(slog.NewTextHandler(&buf, nil))).failed(huge, err, he)
+	newFailureReport(slog.New(slog.NewTextHandler(&buf, nil))).failed(huge, he)
 
 	require.Less(t, len(he.Message), 2*maxReasonLen)
 	var details kafkaapi.WriteError
@@ -294,7 +268,8 @@ func TestDecodeInput(t *testing.T) {
 			in, err := decodeInput(rawJSON(tc.json))
 			require.Error(t, err)
 			require.Equal(t, tc.topic, in.Topic)
-			he := handlerError(in.Topic, err)
+			var he *nexus.HandlerError
+			require.ErrorAs(t, err, &he)
 			require.Equal(t, nexus.HandlerErrorTypeBadRequest, he.Type)
 			require.False(t, he.Retryable())
 			for _, w := range tc.want {
@@ -352,12 +327,11 @@ func TestFailureReport(t *testing.T) {
 		}
 		return out
 	}
-	retryable := func(kafkaErr error) {
-		err := fmt.Errorf("write: %w", kafkaErr)
-		report.failed(testTopic, err, handlerError(testTopic, err))
+	retryable := func(code string) {
+		report.failed(testTopic, kafkaFailure(true, "write: "+code, code))
 	}
 
-	retryable(kerr.NotEnoughReplicas)
+	retryable("NOT_ENOUGH_REPLICAS")
 	got := lines()
 	require.Len(t, got, 1, "the first failure is logged at once")
 	require.Contains(t, got[0], `level=WARN msg="1 write to topic \"orders\" failed in the last minute; last error: write: NOT_ENOUGH_REPLICAS`)
@@ -366,24 +340,22 @@ func TestFailureReport(t *testing.T) {
 
 	for i := range 13 {
 		now = t0.Add(time.Duration(i+1) * 4 * time.Second)
-		retryable(kerr.NotEnoughReplicas)
+		retryable("NOT_ENOUGH_REPLICAS")
 	}
 	now = t0.Add(50 * time.Second)
-	retryable(kerr.UnknownServerError)
+	retryable("UNKNOWN_SERVER_ERROR")
 	now = t0.Add(59 * time.Second)
 	report.flush(false)
 	require.Empty(t, lines(), "within the minute, nothing more")
 
 	// A write refused for good is logged at once, and not counted.
-	rejected := fmt.Errorf("%w: %w", kafka.ErrRejected, kerr.MessageTooLarge)
-	report.failed(testTopic, rejected, handlerError(testTopic, rejected))
+	report.failed(testTopic, kafkaFailure(false, "kafka rejected the write: MESSAGE_TOO_LARGE", "MESSAGE_TOO_LARGE"))
 	got = lines()
 	require.Len(t, got, 1)
 	require.Contains(t, got[0], `level=ERROR msg="Write failed for good; it won't be retried" topic=orders kafkaError=MESSAGE_TOO_LARGE retryable=false handlerError=INTERNAL`)
 
 	// Another topic has its own minute.
-	other := fmt.Errorf("write: %w", kerr.NotEnoughReplicas)
-	report.failed("billing", other, handlerError("billing", other))
+	report.failed("billing", kafkaFailure(true, "write: NOT_ENOUGH_REPLICAS", "NOT_ENOUGH_REPLICAS"))
 	require.Len(t, lines(), 1)
 
 	now = t0.Add(time.Minute)
@@ -405,9 +377,8 @@ func TestFailureReport_FlushesAtStop(t *testing.T) {
 	report := newFailureReport(slog.New(slog.NewTextHandler(&buf, nil)))
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	report.now = func() time.Time { return t0 }
-	err := fmt.Errorf("write: %w", kerr.NotEnoughReplicas)
 	for range 3 {
-		report.failed(testTopic, err, handlerError(testTopic, err))
+		report.failed(testTopic, kafkaFailure(true, "write: NOT_ENOUGH_REPLICAS", "NOT_ENOUGH_REPLICAS"))
 	}
 	require.Equal(t, 1, strings.Count(buf.String(), "level=WARN"), "the first at once, two held back")
 
@@ -430,4 +401,20 @@ func TestTruncate(t *testing.T) {
 	require.True(t, utf8.ValidString(got), "%q", got)
 	require.Equal(t, strings.Repeat("a", maxReasonLen-1)+"...", got)
 	require.Equal(t, "short", truncate("short"))
+}
+
+// kafkaFailure is a handler error like the ones kafka.Writer.Write returns for a write to testTopic
+// that Kafka failed with code: retryable (UNAVAILABLE) or not (INTERNAL).
+func kafkaFailure(retryable bool, msg, code string) *nexus.HandlerError {
+	he := &nexus.HandlerError{Type: nexus.HandlerErrorTypeUnavailable, Message: msg}
+	errType := kafkacaller.ErrorTypeKafkaUnavailable
+	if !retryable {
+		he.Type, he.RetryBehavior = nexus.HandlerErrorTypeInternal, nexus.HandlerErrorRetryBehaviorNonRetryable
+		errType = kafkacaller.ErrorTypeKafkaRejected
+	}
+	he.Cause = temporal.NewApplicationErrorWithOptions(msg, errType, temporal.ApplicationErrorOptions{
+		NonRetryable: !retryable,
+		Details:      []any{kafkaapi.WriteError{Topic: testTopic, KafkaError: code}},
+	})
+	return he
 }

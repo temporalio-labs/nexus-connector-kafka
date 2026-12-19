@@ -20,7 +20,7 @@ func TestDocsUpToDate(t *testing.T) {
 	require.Equal(t, settings.Markdown(programs...), current, "docs/setup.md is out of date: run make docs")
 }
 
-// docs/setup.md's table of consumer fields must match setup.ConsumerFields: run `make docs`.
+// docs/setup.md's table of consumer fields must match config.ConsumerFields: run `make docs`.
 func TestConsumersDocsUpToDate(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/setup.md")
 	require.NoError(t, err)
