@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +12,8 @@ import (
 
 	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
-	"github.com/temporalio/nexus-connector-kafka/setup"
+	"github.com/temporalio/nexus-connector-kafka/config"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/temporalnexus"
@@ -28,8 +28,8 @@ const replyMargin = time.Second
 // attempt has until replyMargin before the request's deadline (10 seconds by default on the
 // server). A failure retrying can fix is a retryable handler error, which the caller's server
 // retries with its own backoff until the caller's Nexus operation times out; a write Kafka refused
-// for good, bad input, or a topic not allowed, is final (see handlerError). report logs failed
-// writes.
+// for good, bad input, or a topic not allowed, is final (see errors.go and kafka.Writer.Write).
+// report logs failed writes.
 //
 // It takes its input as a RawValue (after the payload codec, if any) and decodes it itself:
 // otherwise the SDK refuses bad input with only "cannot deserialize operation input", saying
@@ -45,18 +45,18 @@ func newService(w *topicWriter, report *failureReport) *nexus.Service {
 					writeCtx, cancel = context.WithDeadline(ctx, deadline.Add(-replyMargin))
 					defer cancel()
 				}
-				rec, werr := w.write(writeCtx, opts.RequestID, in)
-				if werr == nil {
+				var rec *kgo.Record
+				if rec, err = w.write(writeCtx, opts.RequestID, in); err == nil {
 					temporalnexus.GetLogger(ctx).Info("Wrote message", "topic", in.Topic, "partition", rec.Partition, "offset", rec.Offset)
 					return kafkaapi.WriteOutput{}, nil
 				}
-				err = werr
-				if writeCtx.Err() != nil && ctx.Err() == nil {
-					err = fmt.Errorf("%w: Kafka didn't acknowledge the write in time; the Outbound Connector's log has the Kafka client's errors", err)
-				}
 			}
-			he := handlerError(in.Topic, err)
-			report.failed(in.Topic, err, he)
+			// Every error decodeInput and write return is a handler error.
+			var he *nexus.HandlerError
+			if !errors.As(err, &he) {
+				he = &nexus.HandlerError{Type: nexus.HandlerErrorTypeInternal, Message: err.Error()}
+			}
+			report.failed(in.Topic, he)
 			return kafkaapi.WriteOutput{}, he
 		})
 	svc := nexus.NewService(kafkaapi.KafkaService.ServiceName)
@@ -64,21 +64,12 @@ func newService(w *topicWriter, report *failureReport) *nexus.Service {
 	return svc
 }
 
-// badInput is write input that isn't a valid WriteInput. Nothing is written.
-type badInput struct {
-	reason string
-}
-
-func (e *badInput) Error() string {
-	return "invalid write input: " + e.reason
-}
-
-// maxReasonLen caps each reason in a badInput, since the generated decoder quotes each unknown
+// maxReasonLen caps each reason in an invalidInput, since the generated decoder quotes each unknown
 // field's name, and a name can be megabytes.
 const maxReasonLen = 200
 
 // decodeInput decodes raw, JSON, as a WriteInput with exactly one of value and valueBytes, which
-// the contract can't require itself. On error it returns a *badInput saying what was wrong (each
+// the contract can't require itself. On error it returns an invalidInput saying what was wrong (each
 // field's problem, or why it isn't JSON), and as much of the input as it read, for its topic.
 func decodeInput(raw converter.RawValue) (kafkaapi.WriteInput, error) {
 	var in kafkaapi.WriteInput
@@ -87,21 +78,21 @@ func decodeInput(raw converter.RawValue) (kafkaapi.WriteInput, error) {
 		data = p.GetData()
 	}
 	if !validText(data) {
-		return in, &badInput{reason: "not valid UTF-8 (an invalid byte, or an unpaired surrogate escape such as \\ud800): send bytes as valueBytes"}
+		return in, invalidInput(in.Topic, "not valid UTF-8 (an invalid byte, or an unpaired surrogate escape such as \\ud800): send bytes as valueBytes")
 	}
 	err := json.Unmarshal(data, &in)
 	if err == nil {
 		// json.Unmarshal lets the last of a key set twice win, so a check that read the first
 		// would see another topic or value than the one written.
-		if dups := setup.DuplicateKeys(data); len(dups) > 0 {
-			return in, &badInput{reason: truncate(dups[0].Error())}
+		if dups := config.DuplicateKeys(data); len(dups) > 0 {
+			return in, invalidInput(in.Topic, truncate(dups[0].Error()))
 		}
 		// An empty valueBytes decodes to empty bytes, not nil, so nil means it was left out.
 		switch {
 		case in.Value != nil && in.ValueBytes != nil:
-			return in, &badInput{reason: "value and valueBytes: set only one"}
+			return in, invalidInput(in.Topic, "value and valueBytes: set only one")
 		case in.Value == nil && in.ValueBytes == nil:
-			return in, &badInput{reason: "value or valueBytes: required"}
+			return in, invalidInput(in.Topic, "value or valueBytes: required")
 		}
 		return in, nil
 	}
@@ -114,9 +105,9 @@ func decodeInput(raw converter.RawValue) (kafkaapi.WriteInput, error) {
 		for i, v := range violations {
 			reasons[i] = truncate(v.String())
 		}
-		return in, &badInput{reason: strings.Join(reasons, "; ")}
+		return in, invalidInput(in.Topic, strings.Join(reasons, "; "))
 	}
-	return in, &badInput{reason: "not a JSON object: " + truncate(err.Error())}
+	return in, invalidInput(in.Topic, "not a JSON object: "+truncate(err.Error()))
 }
 
 // truncate is s cut to at most maxReasonLen bytes, at the start of a character, so a multi-byte

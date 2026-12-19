@@ -1,4 +1,4 @@
-package setup
+package config
 
 import (
 	"errors"
@@ -26,9 +26,9 @@ var KafkaSection = &settings.Section{Title: "Kafka", Variables: []*settings.Vari
 	tlsClientKeySetting.Variable, clientLogLevelSetting.Variable,
 }}
 
-// KafkaRules check the Kafka variables against each other. Both programs run them in their
-// VerifyConfigurationValues (the connector package), and LoadKafka runs them.
-var KafkaRules = []func(settings.Env) error{loginRule, mechanismRule, tlsRule}
+// KafkaChecks check the Kafka variables against each other. Both programs run them in their
+// VerifyConfigurationValues (settings.RunChecks), and LoadKafka runs them.
+var KafkaChecks = []func(settings.Env) error{loginCheck, mechanismCheck, tlsCheck}
 
 var clientLogLevelSetting = settings.Define(settings.Variable{
 	Name:    "KAFKA_CLIENT_LOG_LEVEL",
@@ -110,9 +110,9 @@ var mechanismSetting = settings.Define(settings.Variable{
 	return m, nil
 })
 
-// loginRule refuses half a login: with a username alone, Kafka would be sent an empty password; with
+// loginCheck refuses half a login: with a username alone, Kafka would be sent an empty password; with
 // a password alone, there would be no login and the password would be ignored.
-func loginRule(env settings.Env) error {
+func loginCheck(env settings.Env) error {
 	user, password := settings.Get(env, usernameSetting.Name), settings.Get(env, passwordSetting.Name)
 	switch {
 	case user != "" && password == "":
@@ -123,9 +123,9 @@ func loginRule(env settings.Env) error {
 	return nil
 }
 
-// mechanismRule refuses a mechanism with no username, which would otherwise be ignored silently.
+// mechanismCheck refuses a mechanism with no username, which would otherwise be ignored silently.
 // An invalid mechanism is reported by its own check alone.
-func mechanismRule(env settings.Env) error {
+func mechanismCheck(env settings.Env) error {
 	if _, err := mechanismSetting.Get(env); err != nil {
 		return nil
 	}
@@ -171,8 +171,8 @@ func tlsFiles(vals *settings.Values) (tlsfiles.Files, bool) {
 	return f, tlsSetting.From(vals) || !f.IsZero()
 }
 
-// tlsRule checks the TLS variables together, and that their files load.
-func tlsRule(env settings.Env) error {
+// tlsCheck checks the TLS variables together, and that their files load.
+func tlsCheck(env settings.Env) error {
 	files := tlsfiles.Files{
 		ServerCA:   settings.Get(env, tlsServerCASetting.Name),
 		ClientCert: settings.Get(env, tlsClientCertSetting.Name),
@@ -195,7 +195,7 @@ func tlsRule(env settings.Env) error {
 }
 
 // Kafka is the Kafka configuration in vals, which the Load of a program with KafkaSection made,
-// once KafkaRules passed. It reads the TLS
+// once KafkaChecks passed. It reads the TLS
 // files, so it fails if they changed since Load checked them.
 func Kafka(vals *settings.Values) (kafka.Config, error) {
 	cfg := kafka.Config{
@@ -222,7 +222,7 @@ func Kafka(vals *settings.Values) (kafka.Config, error) {
 // LoadKafka checks the Kafka variables alone in env, every problem at once, and returns their
 // configuration. A program loads them with the rest of its variables instead.
 func LoadKafka(env settings.Env) (kafka.Config, error) {
-	vals, err := (&settings.Program{Sections: []*settings.Section{KafkaSection}, Rules: KafkaRules}).Load(env)
+	vals, err := (&settings.Program{Sections: []*settings.Section{KafkaSection}, Rules: KafkaChecks}).Load(env)
 	if err != nil {
 		return kafka.Config{}, err
 	}

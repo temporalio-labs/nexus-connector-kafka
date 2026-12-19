@@ -7,15 +7,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/stretchr/testify/require"
+	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/kafka"
+	"github.com/temporalio/nexus-connector-kafka/kafka/outbound/kafkacaller"
 	"github.com/temporalio/nexus-connector-kafka/test/testenv"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.temporal.io/sdk/temporal"
 )
 
-// A write Kafka rejects wraps ErrRejected and isn't in the topic. A write Kafka accepts gets the
+// A write Kafka rejects is a non-retryable handler error, and isn't in the topic. A write Kafka accepts gets the
 // partition and offset Kafka gave it, and is in the topic there.
 func TestWriter_RejectedAndWritten(t *testing.T) {
 	cfg, _ := testenv.Refusing(t, func(p int32) bool { return p == 1 }, kerr.MessageTooLarge)
@@ -33,8 +37,7 @@ func TestWriter_RejectedAndWritten(t *testing.T) {
 		err := w.Write(ctx, rec)
 		cancel()
 		if err != nil {
-			require.ErrorIs(t, err, kafka.ErrRejected, "message %d", i)
-			require.ErrorIs(t, err, kerr.MessageTooLarge)
+			requireWriteError(t, err, false, testenv.Topic, "MESSAGE_TOO_LARGE")
 			require.Equal(t, int32(1), rec.Partition, "only partition 1 refuses")
 			rejected++
 			continue
@@ -56,7 +59,7 @@ func TestWriter_RejectedAndWritten(t *testing.T) {
 	}
 }
 
-// A write that fails only with errors retrying could fix isn't Rejected.
+// A write that fails only with errors retrying could fix is a retryable handler error.
 func TestWriter_RetryableIsNotRejected(t *testing.T) {
 	w, err := kafka.NewWriter(kafka.Config{Brokers: []string{"127.0.0.1:1"}})
 	require.NoError(t, err)
@@ -65,11 +68,11 @@ func TestWriter_RetryableIsNotRejected(t *testing.T) {
 	defer cancel()
 	err = w.Write(ctx, &kgo.Record{Topic: "t", Value: []byte("a")})
 	require.Error(t, err)
-	require.NotErrorIs(t, err, kafka.ErrRejected)
+	requireWriteError(t, err, true, "t", "")
 }
 
 // A broker's UNKNOWN_SERVER_ERROR, which kgo marks not retriable but a later attempt can get past,
-// isn't Rejected, so the caller's server retries the write. The error is Kafka's.
+// is a retryable handler error, so the caller's server retries the write. The error names Kafka's.
 func TestWriter_UnknownServerErrorIsNotRejected(t *testing.T) {
 	cfg, refused := testenv.Refusing(t, func(int32) bool { return true }, kerr.UnknownServerError)
 	w, err := kafka.NewWriter(cfg)
@@ -78,8 +81,7 @@ func TestWriter_UnknownServerErrorIsNotRejected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
 	defer cancel()
 	err = w.Write(ctx, &kgo.Record{Topic: testenv.Topic, Value: []byte("a")})
-	require.NotErrorIs(t, err, kafka.ErrRejected)
-	require.ErrorIs(t, err, kerr.UnknownServerError, "Kafka refused it")
+	requireWriteError(t, err, true, testenv.Topic, "UNKNOWN_SERVER_ERROR")
 	require.Equal(t, 1, refused(), "kgo doesn't retry it: the caller's server does")
 }
 
@@ -94,8 +96,7 @@ func TestWriter_PersistentRetriableErrorIsNamed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
 	defer cancel()
 	err = w.Write(ctx, &kgo.Record{Topic: testenv.Topic, Value: []byte("a")})
-	require.ErrorIs(t, err, kerr.NotEnoughReplicas, "%v", err)
-	require.NotErrorIs(t, err, kafka.ErrRejected, "retrying can fix it")
+	requireWriteError(t, err, true, testenv.Topic, "NOT_ENOUGH_REPLICAS")
 	require.NoError(t, ctx.Err(), "returned before the deadline")
 	require.Greater(t, refused(), 1, "kgo retried it first")
 }
@@ -146,8 +147,7 @@ func TestWriter_BrokerDecidesSize(t *testing.T) {
 	defer w.Close()
 	require.NoError(t, w.Write(ctx, record(2<<20)))
 	err = w.Write(ctx, record(5<<20))
-	require.ErrorIs(t, err, kafka.ErrRejected)
-	require.ErrorIs(t, err, kerr.MessageTooLarge)
+	requireWriteError(t, err, false, testenv.DeadLetterTopic, "MESSAGE_TOO_LARGE")
 }
 
 // Writes with no key, sent one at a time, are spread over every partition in turn, not all put on
@@ -175,4 +175,28 @@ func TestWriter_KeylessWritesSpread(t *testing.T) {
 		keyed[rec.Partition] = true
 	}
 	require.Len(t, keyed, 1, "one key, one partition")
+}
+
+// requireWriteError checks that err, from Write, is a Nexus handler error of Temporal's own types,
+// retryable (UNAVAILABLE, KafkaUnavailable) or not (INTERNAL, KafkaRejected), whose message names
+// Kafka's error code, with an ApplicationError cause whose one detail is a WriteError naming topic
+// and code.
+func requireWriteError(t *testing.T, err error, retryable bool, topic, code string) {
+	t.Helper()
+	var he *nexus.HandlerError
+	require.ErrorAs(t, err, &he)
+	require.Equal(t, retryable, he.Retryable(), he.Message)
+	wantType, wantAppType := nexus.HandlerErrorTypeInternal, kafkacaller.ErrorTypeKafkaRejected
+	if retryable {
+		wantType, wantAppType = nexus.HandlerErrorTypeUnavailable, kafkacaller.ErrorTypeKafkaUnavailable
+	}
+	require.Equal(t, wantType, he.Type)
+	require.Contains(t, he.Message, code)
+	var appErr *temporal.ApplicationError
+	require.ErrorAs(t, he, &appErr)
+	require.Equal(t, wantAppType, appErr.Type())
+	require.Equal(t, !retryable, appErr.NonRetryable())
+	var details kafkaapi.WriteError
+	require.NoError(t, appErr.Details(&details))
+	require.Equal(t, kafkaapi.WriteError{Topic: topic, KafkaError: code}, details)
 }

@@ -1,4 +1,4 @@
-package setup
+package config
 
 import (
 	"bytes"
@@ -259,7 +259,7 @@ func ParseConsumers(data []byte) ([]Consumer, error) {
 	}
 	// The rules run even when a field is invalid, so one run reports every problem; they skip what
 	// is about an invalid field, which is reported already.
-	if err := errors.Join(append(errs, consumerRules(consumers, invalid))...); err != nil {
+	if err := errors.Join(append(errs, consumerChecks(consumers, invalid))...); err != nil {
 		return nil, err
 	}
 	return consumers, nil
@@ -357,9 +357,9 @@ func consumerLabel(i int, topic string) string {
 	return fmt.Sprintf("consumers[%d] (%s)", i, topic)
 }
 
-// consumerRules checks the resolved consumers, each alone and against each other. invalid, if not
+// consumerChecks checks the resolved consumers, each alone and against each other. invalid, if not
 // nil, has each consumer's fields that didn't parse, which it doesn't check again.
-func consumerRules(consumers []Consumer, invalid []map[string]bool) error {
+func consumerChecks(consumers []Consumer, invalid []map[string]bool) error {
 	var errs []error
 	sources := map[string]int{} // each topic's first consumer
 	for i, r := range consumers {
@@ -602,9 +602,9 @@ func LoadConsumers(env settings.Env) (consumers []Consumer, source string, err e
 	return consumers, source, nil
 }
 
-// consumersRule checks that exactly one of INBOUND_CONFIG and INBOUND_CONFIG_FILE is set, and that the
-// consumers in it parse and pass every rule.
-func consumersRule(env settings.Env) error {
+// consumersCheck checks that exactly one of INBOUND_CONFIG and INBOUND_CONFIG_FILE is set, and that the
+// consumers in it parse and pass every check.
+func consumersCheck(env settings.Env) error {
 	_, _, err := LoadConsumers(env)
 	return err
 }

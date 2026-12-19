@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/temporalio/nexus-connector-kafka/connector"
+	"github.com/temporalio/nexus-connector-kafka/config"
+	"github.com/temporalio/nexus-connector-kafka/kafka/inbound"
+	"github.com/temporalio/nexus-connector-kafka/kafka/outbound"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/configui"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/runner"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/runner/setuppage"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
 	ct "github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/test/configuitest"
-	"github.com/temporalio/nexus-connector-kafka/setup"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -29,9 +30,9 @@ import (
 )
 
 // programs are the setup page's programs, as main serves them.
-var programs = setuppage.Programs(&connector.OutboundProgram, &connector.InboundProgram, "./endpoint-description.md")
+var programs = setuppage.Programs(&outbound.Connector, &inbound.Connector, "./endpoint-description.md")
 
-const pageTitle = connector.SetupPageTitle
+const pageTitle = config.SetupPageTitle
 
 // newCluster starts an in-memory Kafka with one-partition topics, writes values to the first, and
 // returns its brokers.
@@ -75,7 +76,7 @@ func TestSettings_JSON(t *testing.T) {
 		{"Nexus service", "Kafka", "Outbound Connector", "Network", "Logging", "Temporal"},
 		{"Kafka", "Inbound Connector", "Network", "Logging", "Temporal"},
 	}
-	for i, want := range []*settings.Program{runner.OutboundSettings(connector.OutboundProgram), runner.InboundSettings(connector.InboundProgram)} {
+	for i, want := range []*settings.Program{runner.OutboundSettings(outbound.Connector), runner.InboundSettings(inbound.Connector)} {
 		p := page.Programs[i]
 		require.Equal(t, want.ID, p.ID)
 		require.Equal(t, want.Command, p.Command)
@@ -103,7 +104,7 @@ func TestSettings_JSON(t *testing.T) {
 	consumers := page.Programs[1].Sections[1].Variables[0]
 	require.Equal(t, "INBOUND_CONFIG", consumers.Name)
 	require.True(t, consumers.Multiline)
-	require.JSONEq(t, setup.ConsumersExample, consumers.Example)
+	require.JSONEq(t, config.ConsumersExample, consumers.Example)
 	require.Equal(t, "https://github.com/Evanthx/nexus-connector-kafka/blob/main/docs/setup.md#inbound-consumers", consumers.HelpURL)
 	require.Equal(t, map[string]string{
 		"KAFKA_TOPICS":         "orders",
@@ -130,7 +131,7 @@ func TestTest_ReportsEverySettingsProblemAsStartupDoes(t *testing.T) {
 	}
 	_, resp := ct.PostTest(t, configui.NewServer(pageTitle, ct.BaseEnv(t, nil), programs), configui.TestRequest{Program: "inbound", Values: values})
 	require.False(t, resp.OK)
-	all := runner.InboundSettings(connector.InboundProgram)
+	all := runner.InboundSettings(inbound.Connector)
 	_, startupErr := all.Load(settings.Map(values))
 	require.Error(t, startupErr)
 	require.Equal(t, strings.Split(startupErr.Error(), "\n"), ct.CheckTitled(t, resp, "Settings").Problems)
@@ -141,7 +142,7 @@ func TestTest_ReportsEverySettingsProblemAsStartupDoes(t *testing.T) {
 	_, resp = ct.PostTest(t, configui.NewServer(pageTitle, ct.BaseEnv(t, nil), programs), configui.TestRequest{Program: "inbound", Values: values})
 	require.Empty(t, ct.CheckTitled(t, resp, "Settings").Problems)
 	require.Contains(t, ct.CheckTitled(t, resp, "Temporal").Problems[0], "Failed to connect to Temporal at 127.0.0.1:1")
-	_, _, startupErr = runner.Configure(all, connector.InboundProgram.Program, connector.InboundProgram.NewConnector(), settings.Map(values))
+	_, _, startupErr = runner.Configure(all, inbound.Connector.Program, inbound.Connector.NewConnector(), settings.Map(values))
 	problems := ct.CheckTitled(t, resp, "Connector").Problems
 	require.Equal(t, strings.Split(startupErr.Error(), "\n"), problems)
 	require.Equal(t, []string{
@@ -274,13 +275,13 @@ func TestTest_Temporal(t *testing.T) {
 	require.Empty(t, temporal.Problems)
 	require.Contains(t, temporal.Passed, `Nexus endpoint "orders-endpoint" targets namespace "connectors" and task queue "kafka-orders".`)
 
-	inbound := configui.TestRequest{Program: "inbound", Values: map[string]string{
+	inboundReq := configui.TestRequest{Program: "inbound", Values: map[string]string{
 		"KAFKA_BROKERS": newCluster(t, []string{"a", "b"}), "TEMPORAL_ADDRESS": server.FrontendHostPort(), "TEMPORAL_NAMESPACE": "connectors",
 		"TEMPORAL_CONFIG_FILE": base["TEMPORAL_CONFIG_FILE"],
 		"INBOUND_CONFIG": `{"defaults": {"deleteDeadLetters": true, "service": "KafkaMessageReceiver", "operation": "receive"}, "consumers": [` +
 			`{"topic": "a", "endpoint": "receiver-endpoint", "group": "a-reader"}, {"topic": "b", "endpoint": "other-endpoint", "group": "b-reader"}]}`,
 	}}
-	_, resp = ct.PostTest(t, h, inbound)
+	_, resp = ct.PostTest(t, h, inboundReq)
 	require.Equal(t, connected, ct.CheckTitled(t, resp, "Temporal").Passed)
 	consumers := ct.CheckTitled(t, resp, "Connector")
 	require.Contains(t, consumers.Problems, `Nexus endpoint "receiver-endpoint", which the program calls, doesn't exist. Create it, targeting `+
@@ -288,7 +289,7 @@ func TestTest_Temporal(t *testing.T) {
 		`temporal operator nexus endpoint create --name receiver-endpoint --target-namespace <namespace> --target-task-queue <task queue>`)
 	require.Contains(t, strings.Join(consumers.Problems, "\n"), `Nexus endpoint "other-endpoint", which the program calls, doesn't exist.`)
 	createEndpoint("receiver-endpoint", "receiver")
-	_, resp = ct.PostTest(t, h, inbound)
+	_, resp = ct.PostTest(t, h, inboundReq)
 	consumers = ct.CheckTitled(t, resp, "Connector")
 	require.Contains(t, consumers.Passed,
 		`Nexus endpoint "receiver-endpoint", which the program calls, exists: it targets namespace "connectors" and task queue "receiver".`)

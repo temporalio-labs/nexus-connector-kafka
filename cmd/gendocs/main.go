@@ -1,8 +1,11 @@
-// Command gendocs writes the tables of environment variables in docs/setup.md, between the
-// settings.StartMarker and settings.EndMarker lines, from the connector package's programs with
-// the runner's variables, and the table of the Inbound Connector's consumer fields, between
-// ConsumersStart and ConsumersEnd, from setup.ConsumerFields. Run it from the repository root,
-// through `make docs`, after changing a variable; a test fails while docs/setup.md is out of date.
+// Command gendocs updates the settings reference in docs/setup.md: a table of every environment
+// variable each program reads, with its default and help, and a table of the fields of the Inbound
+// Connector's consumers JSON. Both are built from the same declarations the programs use. Run
+// `make docs` after adding or changing a variable or consumer field; a test fails while the docs
+// are out of date.
+//
+// It replaces only the text between the settings markers and the consumers markers in
+// docs/setup.md.
 package main
 
 import (
@@ -12,10 +15,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/temporalio/nexus-connector-kafka/connector"
+	"github.com/temporalio/nexus-connector-kafka/config"
+	"github.com/temporalio/nexus-connector-kafka/kafka/inbound"
+	"github.com/temporalio/nexus-connector-kafka/kafka/outbound"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/runner"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/settings"
-	"github.com/temporalio/nexus-connector-kafka/setup"
 )
 
 // The consumer fields' table goes between these lines.
@@ -25,7 +29,7 @@ const (
 )
 
 // programs are the programs whose variables the docs list, in order.
-var programs = []*settings.Program{runner.InboundSettings(connector.InboundProgram), runner.OutboundSettings(connector.OutboundProgram)}
+var programs = []*settings.Program{runner.InboundSettings(inbound.Connector), runner.OutboundSettings(outbound.Connector)}
 
 func main() {
 	path := flag.String("file", "docs/setup.md", "the Markdown file to update")
@@ -58,5 +62,5 @@ func replaceConsumers(doc string) (string, error) {
 	if !ok {
 		return "", errors.New("no " + ConsumersEnd + " after " + ConsumersStart)
 	}
-	return before + ConsumersStart + "\n" + setup.ConsumersMarkdown() + ConsumersEnd + after, nil
+	return before + ConsumersStart + "\n" + config.ConsumersMarkdown() + ConsumersEnd + after, nil
 }
