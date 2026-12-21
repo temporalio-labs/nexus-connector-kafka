@@ -22,7 +22,7 @@ generate: $(NEXGEN)
 	$(NEXGEN) java clients/kafka.nexusrpc.yaml --output clients/java/io/temporal/connectors/kafka --package-name io.temporal.connectors.kafka
 	$(NEXGEN) dotnet clients/kafka.nexusrpc.yaml --output clients/dotnet --namespace Temporalio.Connectors.Kafka
 
-# Regenerates docs/setup.md's tables of environment variables from the settings in setup/.
+# Regenerates docs/setup.md's tables of environment variables from the settings in config/.
 docs:
 	go run ./cmd/gendocs --file docs/setup.md
 

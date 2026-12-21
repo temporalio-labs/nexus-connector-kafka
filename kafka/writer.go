@@ -11,10 +11,6 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// ErrRejected means Kafka refused a write for a reason that retrying won't change, such as a
-// record larger than the broker allows.
-var ErrRejected = errors.New("kafka rejected the write")
-
 // Writer writes records and waits for the brokers to acknowledge them.
 type Writer struct {
 	client *kgo.Client
@@ -90,14 +86,13 @@ func (p *roundRobinKeylessTopic) Partition(r *kgo.Record, n int) int {
 }
 
 // Write writes rec and waits for Kafka to acknowledge it. On success Kafka has set rec's partition
-// and offset. The error is Kafka's own when Kafka refused the record, and wraps ErrRejected if
-// retrying won't change it.
+// and offset. On failure it returns a *nexus.HandlerError (see writeError): non-retryable if Kafka
+// refused the record for good, retryable otherwise.
 func (w *Writer) Write(ctx context.Context, rec *kgo.Record) error {
-	err := w.client.ProduceSync(ctx, rec).FirstErr()
-	if err != nil && final(err) {
-		return fmt.Errorf("%w: %w", ErrRejected, err)
+	if err := w.client.ProduceSync(ctx, rec).FirstErr(); err != nil {
+		return writeError(ctx, rec.Topic, err)
 	}
-	return err
+	return nil
 }
 
 // retryableAnyway are errors kgo marks not retriable that a later attempt can still get past: a

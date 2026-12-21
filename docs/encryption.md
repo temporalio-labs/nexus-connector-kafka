@@ -48,12 +48,12 @@ Each payload is an HTTP round trip, so run the codec server close to the program
 This means building your own copy of the connector from source, and adding the file again when
 you upgrade. Prefer a codec server unless your codec exists only as Go code.
 
-Add one file to the `connector` folder, such as `connector/payloadcodec.go`. Both programs and the
-setup page are built from that folder, so all three use the codec. Never add it to
+Add one file to the `config` folder, such as `config/payloadcodec.go`. Both programs and the
+setup page are built with that folder, so all three use the codec. Never add it to
 `nexus-connector-shared/`, which is replaced on every update:
 
 ```go
-package connector
+package config
 
 import (
 	"example.com/yourcompany/temporalcodec"

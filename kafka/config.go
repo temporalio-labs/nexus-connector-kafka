@@ -32,8 +32,8 @@ const (
 	StartFromNewest StartFrom = "newest"
 )
 
-// Config is how to reach Kafka. setup.Kafka and setup.LoadKafka read it from the environment
-// variables in setup/kafka.go. Topics are separate, since one program serves several.
+// Config is how to reach Kafka. config.Kafka and config.LoadKafka read it from the environment
+// variables in config/kafka.go. Topics are separate, since one program serves several.
 type Config struct {
 	Brokers   []string
 	Username  string // empty for no login

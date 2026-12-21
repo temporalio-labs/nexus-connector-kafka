@@ -29,7 +29,7 @@ type failureReport struct {
 // topicFailures is one topic's retryable failures since its last summary.
 type topicFailures struct {
 	count      int
-	lastErr    error
+	lastErr    *nexus.HandlerError
 	lastLogged time.Time // zero if never logged
 }
 
@@ -37,12 +37,12 @@ func newFailureReport(logger *slog.Logger) *failureReport {
 	return &failureReport{logger: logger, now: time.Now, topics: map[string]*topicFailures{}}
 }
 
-// failed records a failed write to topic: err, which handlerError made he. A final failure can name
-// any topic a caller sent, so its log line clips it (truncate).
-func (r *failureReport) failed(topic string, err error, he *nexus.HandlerError) {
+// failed records a failed write to topic, which returned he. A final failure can name any topic a
+// caller sent, so its log line clips it (truncate).
+func (r *failureReport) failed(topic string, he *nexus.HandlerError) {
 	if !he.Retryable() {
 		r.logger.Error("Write failed for good; it won't be retried", "topic", truncate(topic),
-			"kafkaError", kafkaErrorCode(err), "retryable", false, "handlerError", string(he.Type), "error", err)
+			"kafkaError", writeErrorDetails(he).KafkaError, "retryable", false, "handlerError", string(he.Type), "error", he.Message)
 		return
 	}
 	r.mu.Lock()
@@ -53,7 +53,7 @@ func (r *failureReport) failed(topic string, err error, he *nexus.HandlerError) 
 		r.topics[topic] = f
 	}
 	f.count++
-	f.lastErr = err
+	f.lastErr = he
 	if now := r.now(); now.Sub(f.lastLogged) >= failureReportInterval {
 		r.summarize(topic, f, now)
 	}
@@ -83,8 +83,8 @@ func (r *failureReport) summarize(topic string, f *topicFailures, now time.Time)
 	r.logger.Warn(fmt.Sprintf("%d %s to topic %q failed in the last minute; last error: %v (The caller's "+
 		"Temporal server retries them. Repeated failures can make it stop sending writes to this "+
 		"endpoint, for every topic, for a while (its Nexus circuit breaker), which this log can't show.)",
-		f.count, writes, topic, f.lastErr),
-		"topic", topic, "failed", f.count, "kafkaError", kafkaErrorCode(f.lastErr), "retryable", true)
+		f.count, writes, topic, f.lastErr.Message),
+		"topic", topic, "failed", f.count, "kafkaError", writeErrorDetails(f.lastErr).KafkaError, "retryable", true)
 	f.count = 0
 	f.lastErr = nil
 	f.lastLogged = now

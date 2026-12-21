@@ -1,4 +1,4 @@
-package setup
+package config
 
 import (
 	"bytes"
@@ -124,12 +124,12 @@ func TestLoad_RulesSkipInvalidValues(t *testing.T) {
 	}
 }
 
-// The Inbound Connector's rules are the consumers' and the Kafka rules.
-func TestInboundRules(t *testing.T) {
+// The Inbound Connector's checks are the consumers' and the Kafka checks.
+func TestInboundChecks(t *testing.T) {
 	env := settings.Map{"KAFKA_BROKERS": "b:9092", "KAFKA_SASL_MECHANISM": "PLAIN",
 		"INBOUND_CONFIG": `{"consumers": [{"topic": "t"}]}`}
 	var errs []error
-	for _, rule := range InboundRules {
+	for _, rule := range InboundChecks {
 		errs = append(errs, rule(env))
 	}
 	err := errors.Join(errs...)

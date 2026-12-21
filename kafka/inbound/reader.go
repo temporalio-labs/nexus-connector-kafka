@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nexus-rpc/sdk-go/nexus"
 	"github.com/temporalio/nexus-connector-kafka/clients/go/kafkaapi"
 	"github.com/temporalio/nexus-connector-kafka/kafka"
 	"github.com/temporalio/nexus-connector-kafka/nexus-connector-shared/runner"
@@ -204,9 +205,9 @@ func (r *reader) deadLetter(ctx context.Context, rec kafka.Record, reason error)
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, kafka.ErrRejected) {
+		if refused := refusedForGood(err); refused != nil {
 			withoutValue := kafka.DeadLetterWithoutValue(r.deadLetterTopic, rec, r.group,
-				fmt.Errorf("%w; written without its value, key and headers, since Kafka refused the dead letter with them for good: %w", reason, err))
+				fmt.Errorf("%w; written without its value, key and headers, since Kafka refused the dead letter with them for good: %s", reason, refused.Message))
 			err = r.deadLetters.Write(ctx, withoutValue)
 			if err == nil {
 				r.logger.Error("Kafka refused the dead letter for good, so it was written without the message's value, key and headers; "+
@@ -215,7 +216,7 @@ func (r *reader) deadLetter(ctx context.Context, rec kafka.Record, reason error)
 				return nil
 			}
 		}
-		if errors.Is(err, kafka.ErrRejected) {
+		if refusedForGood(err) != nil {
 			// Retrying won't change it, but the message must not be dropped: the consumer waits here,
 			// not marked done, until the topic is fixed and the Inbound Connector restarted.
 			r.logger.Error("Kafka refused the dead letter for good, even without the message's value, so this consumer can't go on: "+
@@ -238,4 +239,14 @@ func (r *reader) sleep(ctx context.Context, attempt int) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// refusedForGood is err, from writing a dead letter, if it says Kafka refused it for good: a
+// non-retryable handler error, which kafka.Writer.Write returns then. Otherwise it is nil.
+func refusedForGood(err error) *nexus.HandlerError {
+	var he *nexus.HandlerError
+	if errors.As(err, &he) && !he.Retryable() {
+		return he
+	}
+	return nil
 }
